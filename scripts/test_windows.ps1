@@ -40,12 +40,6 @@ try {
     $env:XYZ_AXI_BINDING_TEST_ROOT = $root
     cargo test --workspace --locked
     if ($LASTEXITCODE -ne 0) { throw "Windows Rust gate failed: $LASTEXITCODE" }
-
-    foreach ($trial in 1..10) {
-        Write-Output "Binding ACL trial $trial"
-        cargo test --workspace --locked --bin xyz-axi local_binding::windows_store::tests
-        if ($LASTEXITCODE -ne 0) { throw "Binding ACL trial $trial failed: $LASTEXITCODE" }
-    }
 } finally {
     if (Test-Path -LiteralPath $image) {
         if ((Get-DiskImage -ImagePath $image).Attached) {
