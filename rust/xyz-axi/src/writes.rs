@@ -41,15 +41,37 @@ fn valid_eid(eid: &str) -> bool {
 }
 
 pub fn parse_progress<'a>(args: &[&'a str]) -> Result<(&'a str, u64), &'static str> {
-    let (eid, raw) = match args {
-        [eid, "--seconds", raw] | ["--seconds", raw, eid] => (*eid, *raw),
-        _ => return Err("VALIDATION_ERROR"),
-    };
-    if !valid_eid(eid) || raw.is_empty() || !raw.bytes().all(|c| c.is_ascii_digit()) {
-        return Err("VALIDATION_ERROR");
+    const SECONDS_RANGE: &str = "--seconds must be a whole number from 0 to 9223372036854775807";
+    let mut eid = None;
+    let mut seconds = None;
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "--seconds" => {
+                if seconds.is_some() {
+                    return Err("--seconds may be specified only once");
+                }
+                let raw = args.next().ok_or("Missing value for --seconds")?;
+                if raw.starts_with("--") {
+                    return Err("Missing value for --seconds before another flag");
+                }
+                if raw.is_empty() || !raw.bytes().all(|c| c.is_ascii_digit()) {
+                    return Err(SECONDS_RANGE);
+                }
+                seconds = Some(raw.parse::<i64>().map_err(|_| SECONDS_RANGE)? as u64);
+            }
+            flag if flag.starts_with('-') => {
+                return Err("Unsupported flag for progress set; use --seconds or --format");
+            }
+            _ if eid.is_some() => return Err("Unexpected argument; provide exactly one <eid>"),
+            _ if !valid_eid(arg) => return Err("Invalid <eid>; use an episode ID"),
+            _ => eid = Some(arg),
+        }
     }
-    let seconds = raw.parse::<i64>().map_err(|_| "VALIDATION_ERROR")?;
-    Ok((eid, seconds as u64))
+    Ok((
+        eid.ok_or("Missing required <eid>")?,
+        seconds.ok_or("Missing required --seconds")?,
+    ))
 }
 
 struct Queue {
