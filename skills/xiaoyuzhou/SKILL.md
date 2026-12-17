@@ -5,6 +5,8 @@ description: Discover the xyz-axi interface for Xiaoyuzhou authentication, inbox
 
 Run the examples with `<skill-dir>` replaced by the absolute path of this Skill's directory. Quote the script path if it contains spaces. Use Node.js 22 or later. The first command downloads and verifies the pinned GitHub release binary; subsequent commands reuse the verified local copy. No separate CLI installation is needed.
 
+If the launcher cannot start the binary, read the `code`, `error`, and `help` fields on stdout. Use TOON by default or `--format json`; invalid or repeated `--format` uses TOON and exits 2. Download notices stay on stderr. For `CACHE_INTEGRITY_FAILED`, remove only the pinned version's directory under `xiaoyuzhou-axi` in the launcher cache and rerun online. Use `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, and `%LOCALAPPDATA%` or `~/AppData/Local` on Windows. Cache overrides must be absolute paths.
+
 Only change the queue or playback progress when explicitly requested. The user completes QR login in their own interactive terminal.
 
 Use `node <skill-dir>/scripts/run.mjs` for Xiaoyuzhou authentication, subscription inbox updates, episode recommendations, account listening history, listening stats, playback queue, playback progress updates, episode details, read-only primary comments, local 1.0.0 history snapshots, and local or remote transcripts.
