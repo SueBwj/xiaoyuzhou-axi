@@ -1,4 +1,4 @@
-# xiaoyuzhou
+# xyz-axi for Xiaoyuzhou (小宇宙)
 
 `xyz-axi` is a Rust command-line interface for Xiaoyuzhou authentication, subscription inbox updates, episode recommendations, account listening history, listening stats, playback queue, playback progress updates, episode details, read-only primary comments, local 1.0.0 history snapshots, and local or remote transcripts.
 
@@ -11,15 +11,46 @@ cargo test --workspace --locked
 
 Offline tests use synthetic sessions.
 
+After a release build, run `node scripts/package_skill.mjs` to stage the native asset, its SHA-256 file and a matching Skill under `dist/`. Run `node --test scripts/test_skill_launcher.mjs` to exercise the staged launcher against the local assets. The download transport is simulated. For publication, upload the native assets and checksums for all three platforms first. Verify the release downloads before promoting `dist/skills/xiaoyuzhou/scripts/run.mjs` to `skills/xiaoyuzhou/scripts/run.mjs` and updating the release links below.
+
 ## AXI interface
 
-With Node.js 22 or later, install the on-demand Skill:
+Choose one integration. The native CLI can supply a short session introduction. The on-demand Skill loads only for relevant tasks and requires no global installation.
+
+### Session hooks (native CLI 1.0.1)
+
+Build from this checkout and place the executable in a stable directory on your PATH. The following example uses macOS or Linux.
+
+```sh
+cargo build --workspace --locked --release
+mkdir -p "$HOME/.local/bin"
+install -m 755 target/release/xyz-axi "$HOME/.local/bin/xyz-axi"
+xyz-axi --version
+xyz-axi context
+```
+
+`xyz-axi context` previews the offline introduction. It identifies the CLI and version, suggests help commands and reminds the agent to ask before writes. It never reads credentials, listening data, project files or session transcripts. There is no session-end recording. Run the CLI without arguments when you want an account summary.
+
+Only run the installation command when you want to add the integration. Check your client's hook or plugin approval settings after installation.
+
+```sh
+xyz-axi setup hooks
+xyz-axi setup hooks status
+```
+
+Setup installs or repairs Claude Code and Codex SessionStart hooks and an OpenCode plugin. Run it again after moving the binary. An unchanged installation reports `changed: false`. Status reports configuration on disk. It cannot confirm whether a client has loaded or approved it. Remove managed entries with `xyz-axi setup hooks uninstall`.
+
+The default scope is `user`. Add `--scope project` to install, inspect or remove entries under the current directory. Review project changes before sharing them because hooks may contain absolute executable paths. **Both scopes enable the shared Codex user setting `[features].hooks = true`.** Uninstall leaves this switch enabled for other integrations. User configuration honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and `OPENCODE_CONFIG_DIR` (otherwise `XDG_CONFIG_HOME/opencode` or `~/.config/opencode`).
+
+### On-demand Skill
+
+With Node.js 22 or later, run:
 
 ```sh
 npx skills add SueBwj/xiaoyuzhou-axi --skill xiaoyuzhou
 ```
 
-Installation copies the Skill and its launcher without running them. On first use, the launcher downloads the pinned GitHub release binary and its SHA-256 checksum, verifies the binary, and caches it for offline reuse. No separate CLI installation or PATH change is needed. The launcher targets Apple Silicon macOS, x64 Linux, and x64 Windows. It requires the `v1.0.0` release assets; until those assets are published, use the local Cargo build below.
+Installation copies the Skill and launcher without running them. The launcher downloads the [pinned release](https://github.com/SueBwj/xiaoyuzhou-axi/releases/tag/v1.0.0) on first use, verifies its SHA-256 checksum and caches it for offline reuse. It supports Apple Silicon macOS, x64 Linux and x64 Windows. The published 1.0.0 binary predates session integration and the 1.0.1 help and output changes. Use the source build above for those features.
 
 If the Skill cannot start the binary, the launcher writes one `code`, `error`, and `help` record to stdout in TOON (or JSON with `--format json`) and exits 1, even if the stdout pipe has no reader. A missing value, invalid value, or repeat of `--format` uses TOON and exits 2, or exits 0 if the stdout pipe has no reader, matching the binary. Download notices are on stderr. After the binary starts, its output and exit status pass through unchanged.
 
@@ -27,41 +58,31 @@ If the launcher reports `CACHE_INTEGRITY_FAILED`, remove only `xiaoyuzhou-axi/v1
 
 For account features, run `node "<skill-dir>/scripts/run.mjs" auth login` with the installed Skill directory in your interactive terminal and complete the QR scan.
 
-Use `xyz-axi setup hooks status` to inspect existing integrations and `xyz-axi setup hooks uninstall` to remove managed entries. Add `--scope project` for project-scoped entries. Hook installation and session context are currently unavailable. Codex's shared user feature switch remains enabled after uninstall. User-scope configuration follows `CODEX_HOME` and `CLAUDE_CONFIG_DIR` when set. OpenCode uses `OPENCODE_CONFIG_DIR`, or `XDG_CONFIG_HOME` when that override is absent.
+### Output and diagnostics
 
-Build and install the executable locally:
-
-```sh
-cargo build --workspace --locked --release
-mkdir -p "$HOME/.local/bin"
-install -m 755 target/release/xyz-axi "$HOME/.local/bin/xyz-axi"
-xyz-axi
-xyz-axi --help
-xyz-axi --format json
-xyz-axi --version
-```
+Append `--help` or `-h` to a command, including after its arguments, to inspect usage without performing the operation. Unknown flags are rejected before account access. Follow `next_argv`, `more_argv`, `full_argv` and `retry_argv` as argument arrays, preserving spaces and the original output format. A partial read can return usable rows along with an error. Never treat unknown progress as zero.
 
 The default structured output is TOON 4.4.0; `--format json` selects equivalent JSON. Help and validation errors use the same format. Version flags `-v`, `-V`, and `--version` print only the version. Exit codes are 0 for success (including paginated account `history list` with `has_more: true` and bounded account `history summary`), 1 for an operational, auth, input/output, partial account `progress_coverage`, invalid `stats` duration, or partial/unknown local `--input` history coverage failure, and 2 for invalid arguments. If `--format` is missing, invalid, or repeated, errors use TOON.
 
 ### Authentication
 
-`xyz-axi auth login` signs in via the Xiaoyuzhou official app QR flow (`web-api.xiaoyuzhoufm.com` + `api.xiaoyuzhoufm.com/v1/profile/get` identity cross-check) in a local interactive terminal (`TTY_REQUIRED` and exit 1 otherwise). On macOS, credentials are saved in a dedicated non-synchronizable Keychain item (`kSecAttrSynchronizable = false`, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) paired with cross-process session and refresh coordination. Credentials, phone numbers, codes, and tokens are never accepted via CLI arguments or echoed in output.
+`xyz-axi auth login` signs in via the Xiaoyuzhou official app QR flow (`web-api.xiaoyuzhoufm.com` + `api.xiaoyuzhoufm.com/v1/profile/get` identity cross-check) in a local interactive terminal (`TTY_REQUIRED` and exit 1 otherwise). On macOS, credentials are saved in a dedicated non-synchronizable Keychain item (`kSecAttrSynchronizable = false`, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) paired with cross-process session and refresh coordination. Linux uses Secret Service and Windows uses the native credential store. Credentials, phone numbers, codes, and tokens are never accepted via CLI arguments or echoed in output.
 
-`xyz-axi auth status` checks local Keychain state and, when credentials exist, performs a sanitized minimal read-only probe (`GET /v1/profile/get`) with single-refresh recovery on 401 and immediate circuit-breaking on terminal auth errors (`403`, challenge/slider, or expired refresh).
+`xyz-axi auth status` checks the local credential store and, when credentials exist, performs a sanitized minimal read-only probe (`GET /v1/profile/get`) with single-refresh recovery on 401 and immediate circuit-breaking on terminal auth errors (`403`, challenge/slider, or expired refresh).
 
-`xyz-axi auth logout` deletes the local Keychain item and advances the cross-process session tombstone, reporting `revocation: local_only` (no server-side revocation endpoint exists).
+`xyz-axi auth logout` deletes the local credential and advances the cross-process session tombstone, reporting `revocation: local_only` (no server-side revocation endpoint exists).
 
 `xyz-axi auth login --offline [--format toon|json]` establishes a synthetic session in private temporary storage, then removes it before returning. Success describes only that invocation; ordinary commands cannot reuse the synthetic session.
 
 ### Content-first home
 
-Running `xyz-axi` (or `xyz-axi --format json`) without a subcommand checks local Keychain state:
+Running `xyz-axi` (or `xyz-axi --format json`) without a subcommand checks the local credential store:
 - When not logged in, it makes zero network requests and reports `status: not_logged_in` with next-step help.
 - When logged in, it fetches a lightweight content-first summary (`total_played_seconds`, `total_played_formatted`, `queue_count`, and up to 3 `recent_history` rows) with 401 single-refresh recovery and contextual `help`.
 
 ### Subscription inbox & recommendations
 
-`xyz-axi inbox list [--limit N] [--cursor TOKEN] [--fields ...]` fetches one paginated page of subscription updates (`POST /v2/inbox/list`, default `--limit 20`, range `1–100`) using the authenticated local Keychain session. `--limit` caps the returned rows even when the service provides a larger page. `next_cursor` continues through those rows before advancing to the next service page.
+`xyz-axi inbox list [--limit N] [--cursor TOKEN] [--fields ...]` fetches one paginated page of subscription updates (`POST /v2/inbox/list`, default `--limit 20`, range `1–100`) using the authenticated local session. `--limit` caps the returned rows even when the service provides a larger page. `next_cursor` continues through those rows before advancing to the next service page.
 
 `xyz-axi recommendations list --kind hot|trending|new|editor|for-you [--cursor TOKEN] [--max-pages N] [--fields ...]` fetches recommended episodes from the three top-list charts (`GET /v1/top-list/get`), editor picks (`POST /v1/editor-pick/list-history`), and personalized discovery feed (`POST /v1/discovery-feed/list`), preserving cursor-loop detection and the 1–8 `--max-pages` budget guardrail (default `1`).
 
@@ -116,3 +137,7 @@ The on-demand Skill installs no session hook. See [compatibility](docs/compatibi
 ## Legacy snapshot compatibility
 
 History commands can read existing 1.0.0 JSON snapshots produced by earlier `xyz-export` versions. See [compatibility](docs/compatibility.md) for details.
+
+## License
+
+[MIT](LICENSE) © 2026 SueBwj.

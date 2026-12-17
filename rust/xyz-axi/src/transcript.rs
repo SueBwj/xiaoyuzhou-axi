@@ -431,7 +431,7 @@ where
     let failure = |code, message: &str| (code, message.to_owned(), 1);
     if args == ["--help"] || args == ["-h"] {
         return Ok(
-            json!({"usage":"xyz-axi transcript <view|search|export> [options]", "description":"Inspect, search, or export a transcript", "help":"Use xyz-axi transcript view --help, search --help, or export --help"}),
+            json!({"usage":"xyz-axi transcript <view|search|export> [options]", "description":"Inspect, search, or export a transcript","examples":["xyz-axi transcript view --input speech.json","xyz-axi transcript search climate --input speech.json"], "help":"Use xyz-axi transcript view --help, search --help, or export --help"}),
         );
     }
     let action = args
@@ -446,13 +446,13 @@ where
     if args.len() == 2 && ["--help", "-h"].contains(&args[1]) {
         return Ok(match action {
             "view" => {
-                json!({"usage":"xyz-axi transcript view (--input <file>|--eid <eid>) [--from seconds] [--to seconds] [--full]", "description":"Preview up to 1,000 graphemes; --full removes the text budget", "range":"Seconds; includes --from, excludes --to", "examples":["xyz-axi transcript view --input speech.json", "xyz-axi transcript view --eid episode123 --from 3.25 --to 12.5 --full --format json"]})
+                json!({"usage":"xyz-axi transcript view (--input <file>|--eid <eid>) [--from seconds] [--to seconds] [--full] [--format toon|json]", "description":"Preview up to 1,000 graphemes; --full removes the text budget", "range":"Seconds; includes --from, excludes --to", "examples":["xyz-axi transcript view --input speech.json", "xyz-axi transcript view --eid episode123 --from 3.25 --to 12.5 --full --format json"]})
             }
             "search" => {
                 json!({"usage":"xyz-axi transcript search <keyword> (--input <file>|--eid <eid>) [--from seconds] [--to seconds] [--context N] [--limit N] [--full] [--format toon|json]", "description":"Search transcript text and include surrounding segments", "limit":"1 to 1000, default 20 hits", "context":"0 to 100 segments on each side, default 0", "text_budget":"1,000 graphemes unless --full", "examples":["xyz-axi transcript search country --input speech.json", "xyz-axi transcript search climate --eid episode123 --context 1 --full"]})
             }
             _ => {
-                json!({"usage":"xyz-axi transcript export (--input <file>|--eid <eid>) --output <file> [--file-format markdown|json] [--from seconds] [--to seconds]", "description":"Write a private new transcript file without overwriting; default file format is markdown", "examples":["xyz-axi transcript export --input speech.json --output clip.md", "xyz-axi transcript export --eid episode123 --from 3.25 --output clip.json --file-format json"]})
+                json!({"usage":"xyz-axi transcript export (--input <file>|--eid <eid>) --output <file> [--file-format markdown|json] [--from seconds] [--to seconds] [--format toon|json]", "description":"Write a private new transcript file without overwriting; default file format is markdown", "examples":["xyz-axi transcript export --input speech.json --output clip.md", "xyz-axi transcript export --eid episode123 --from 3.25 --output clip.json --file-format json"]})
             }
         });
     }

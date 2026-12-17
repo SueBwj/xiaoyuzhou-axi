@@ -14,98 +14,128 @@ fn run(home: &std::path::Path, project: &std::path::Path, args: &[&str]) -> std:
 
 #[test]
 fn explicit_hooks_commands_only_change_scratch_configuration() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
     for scope in ["user", "project"] {
-        let install = run(
-            home.path(),
-            project.path(),
-            &[
-                "setup", "hooks", "install", "--scope", scope, "--format", "json",
-            ],
-        );
-        assert_eq!(install.status.code(), Some(1));
-        let value: serde_json::Value = serde_json::from_slice(&install.stdout).unwrap();
-        assert_eq!(value["code"], "HOOKS_UNAVAILABLE");
-        assert_eq!(
-            value["help"],
-            format!(
-                "Use xyz-axi setup hooks status --scope {scope} or xyz-axi setup hooks uninstall --scope {scope} to inspect or remove existing configuration"
-            )
-        );
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let inspect = |action: &str| {
+            let output = run(
+                home.path(),
+                project.path(),
+                &[
+                    "setup", "hooks", action, "--scope", scope, "--format", "json",
+                ],
+            );
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty());
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        assert_eq!(inspect("status")["session_context_available"], false);
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
         assert_eq!(std::fs::read_dir(project.path()).unwrap().count(), 0);
+        let installed = inspect("install");
+        assert_eq!(installed["changed"], true);
+        assert_eq!(installed["session_context_available"], true);
+        assert_eq!(inspect("install")["changed"], false);
+        let root = if scope == "project" {
+            project.path()
+        } else {
+            home.path()
+        };
+        let plugin = if scope == "project" {
+            ".opencode"
+        } else {
+            ".config/opencode"
+        };
+        assert!(root.join(plugin).join("plugins/axi-xyz-axi.js").is_file());
+        for path in [".claude/settings.json", ".codex/hooks.json"] {
+            let config: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(root.join(path)).unwrap()).unwrap();
+            let entries = config["hooks"]["SessionStart"].as_array().unwrap();
+            assert_eq!(entries.len(), 1);
+            #[cfg(unix)]
+            {
+                let command = entries[0]["hooks"][0]["command"].as_str().unwrap();
+                let context = Command::new("/bin/sh")
+                    .args(["-c", command])
+                    .env_clear()
+                    .env("HOME", home.path())
+                    .current_dir(project.path())
+                    .output()
+                    .unwrap();
+                assert!(context.status.success(), "{context:?}");
+                assert_eq!(
+                    context.stdout,
+                    run(home.path(), project.path(), &["context"]).stdout
+                );
+            }
+        }
+        let config = home.path().join(".codex/config.toml");
+        std::fs::write(&config, "[features]\nhooks = false\n").unwrap();
+        assert_eq!(inspect("status")["session_context_available"], false);
+        assert_eq!(inspect("install")["changed"], true);
+        assert_eq!(inspect("status")["session_context_available"], true);
+        assert_eq!(inspect("uninstall")["changed"], true);
+        assert_eq!(inspect("uninstall")["changed"], false);
+        assert_eq!(inspect("status")["session_context_available"], false);
+        assert!(!root.join(plugin).join("plugins/axi-xyz-axi.js").exists());
+        assert!(
+            std::fs::read_to_string(config)
+                .unwrap()
+                .contains("hooks = true")
+        );
     }
-    let status = run(
-        home.path(),
-        project.path(),
-        &[
-            "setup", "hooks", "status", "--scope", "project", "--format", "json",
-        ],
-    );
-    assert!(status.status.success());
-    let value: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-    assert_eq!(value["session_context_available"], false);
-    let remove = run(
-        home.path(),
-        project.path(),
-        &[
-            "setup",
-            "hooks",
-            "uninstall",
-            "--scope",
-            "project",
-            "--format",
-            "json",
-        ],
-    );
-    assert!(remove.status.success());
 }
 
 #[test]
-fn unavailable_user_install_does_not_write_custom_claude_directory() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let claude = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_xyz-axi"))
-        .args([
-            "setup", "hooks", "install", "--scope", "user", "--format", "json",
-        ])
-        .env_clear()
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
-        .env("CLAUDE_CONFIG_DIR", claude.path())
-        .current_dir(project.path())
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(!claude.path().join("settings.json").exists());
-}
-
-#[test]
-fn unavailable_install_does_not_write_opencode_directories() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let opencode = tempfile::tempdir().unwrap();
-    let xdg = tempfile::tempdir().unwrap();
+fn user_install_respects_custom_home_directories() {
     for explicit in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let claude = tempfile::tempdir().unwrap();
+        let opencode = tempfile::tempdir().unwrap();
+        let xdg = tempfile::tempdir().unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_xyz-axi"));
         command
-            .args([
-                "setup", "hooks", "install", "--scope", "user", "--format", "json",
-            ])
+            .args(["setup", "hooks"])
             .env_clear()
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())
+            .env("CLAUDE_CONFIG_DIR", claude.path())
             .env("XDG_CONFIG_HOME", xdg.path())
             .current_dir(project.path());
         if explicit {
             command.env("OPENCODE_CONFIG_DIR", opencode.path());
         }
-        assert_eq!(command.output().unwrap().status.code(), Some(1));
-        assert_eq!(std::fs::read_dir(opencode.path()).unwrap().count(), 0);
-        assert_eq!(std::fs::read_dir(xdg.path()).unwrap().count(), 0);
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(claude.path().join("settings.json").is_file());
+        assert!(!home.path().join(".claude").exists());
+        let plugin = "plugins/axi-xyz-axi.js";
+        assert_eq!(opencode.path().join(plugin).is_file(), explicit);
+        assert_eq!(
+            xdg.path().join("opencode").join(plugin).is_file(),
+            !explicit
+        );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn project_install_rejects_redirected_configuration_before_writing() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), project.path().join(".opencode")).unwrap();
+    let output = run(
+        home.path(),
+        project.path(),
+        &["setup", "hooks", "--scope", "project"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("INVALID_CONFIG_PATH"));
+    assert!(!project.path().join(".claude").exists());
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
 #[cfg(unix)]

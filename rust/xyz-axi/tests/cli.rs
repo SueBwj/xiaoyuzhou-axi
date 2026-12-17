@@ -1,7 +1,14 @@
 use std::process::{Command, Output};
 
 fn cli(args: &[&str]) -> Output {
+    let home = tempfile::tempdir().unwrap();
     Command::new(env!("CARGO_BIN_EXE_xyz-axi"))
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("CODEX_HOME", home.path().join(".codex"))
+        .env("CLAUDE_CONFIG_DIR", home.path().join(".claude"))
+        .env("OPENCODE_CONFIG_DIR", home.path().join(".opencode"))
         .args(args)
         .output()
         .expect("run xyz-axi")
@@ -12,7 +19,10 @@ fn version_aliases() {
     for flag in ["-v", "-V", "--version"] {
         let output = cli(&[flag]);
         assert!(output.status.success());
-        assert_eq!(output.stdout, b"1.0.0\n");
+        assert_eq!(
+            output.stdout,
+            concat!(env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        );
         assert!(output.stderr.is_empty());
     }
 }
@@ -136,7 +146,10 @@ fn authentication_errors_do_not_echo_secret_values() {
 fn version_and_invalid_combinations_are_consistent() {
     for flag in ["--version", "-v", "-V"] {
         let output = cli(&[flag, "--format", "json"]);
-        assert_eq!(output.stdout, b"1.0.0\n");
+        assert_eq!(
+            output.stdout,
+            concat!(env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        );
         assert!(output.status.success());
     }
     for args in [
@@ -161,4 +174,83 @@ fn extra_argument_after_version_is_named() {
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["error"], "Unknown or unsupported argument: --wrong");
     }
+}
+
+#[test]
+fn scoped_help_and_unknown_flags_are_handled_before_any_operation() {
+    for command in [
+        "auth login --offline",
+        "auth status",
+        "auth logout",
+        "inbox list --limit 10",
+        "recommendations list --kind hot",
+        "history list --input absent.json",
+        "history recent",
+        "history summary --max-pages 1",
+        "stats --fields total_played_seconds",
+        "queue list",
+        "queue add example",
+        "queue remove example",
+        "progress set example --seconds 100",
+        "episode view example",
+        "episode comments example --order time",
+        "transcript view --input absent.json",
+        "transcript search test --eid example",
+        "transcript export --input absent.json --output absent.md",
+        "context",
+        "setup hooks install --scope project",
+        "setup hooks status",
+        "setup hooks uninstall",
+    ] {
+        let mut args: Vec<_> = command.split_whitespace().collect();
+        args.extend(["--format", "json", "--help"]);
+        let result = cli(&args);
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        let help: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(help["examples"].as_array().unwrap().len() >= 2, "{args:?}");
+        assert!(result.stderr.is_empty());
+        args.pop();
+        for flag in ["--oops", "--oops=private", "-x"] {
+            args.push(flag);
+            let result = cli(&args);
+            assert_eq!(result.status.code(), Some(2), "{args:?}");
+            let error: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert!(
+                error["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains(flag.split('=').next().unwrap()),
+                "{error}"
+            );
+            assert!(!error.to_string().contains("private"));
+            assert!(
+                error["help"].as_str().unwrap().contains("--format"),
+                "{error}"
+            );
+            assert!(result.stderr.is_empty());
+            args.pop();
+        }
+    }
+}
+
+#[test]
+fn snapshot_hints_keep_scope_and_explain_partial_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("my history.json");
+    std::fs::write(&path, r#"{"schemaVersion":"1.0.0","exportedAt":"2026-01-02T00:00:00Z","records":{"playHistory":[{"eid":"first"},{"eid":"second"}],"episodeProgress":[]}}"#).unwrap();
+    let file = path.to_str().unwrap();
+    let result = cli(&[
+        "history", "list", "--limit", "1", "--input", file, "--fields", "eid", "--format", "json",
+    ]);
+    assert_eq!(result.status.code(), Some(1));
+    let page: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(page["code"], "INCOMPLETE_HISTORY");
+    assert_eq!(page["rows"][0]["eid"], "first");
+    assert_eq!(
+        page["more_argv"],
+        serde_json::json!([
+            "xyz-axi", "history", "list", "--input", file, "--limit", "2", "--fields", "eid",
+            "--format", "json"
+        ])
+    );
 }

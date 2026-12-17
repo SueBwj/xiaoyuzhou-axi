@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Verify the approved npx install without touching real agent settings.
 repo=$(pwd -P)
+source_dir="$repo/dist"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/home" "$root/project"
@@ -19,10 +20,10 @@ JS
   env -i PATH="$PATH" HOME="$root/home" CODEX_HOME="$root/home/.codex" \
     npm_config_cache="$root/npm-cache" NODE_OPTIONS="--import=\"$root/detect.mjs\"" \
     EXECUTION_MARKER="$root/executed" \
-    npx --yes skills@1.11.0 add "$repo" --skill xiaoyuzhou --agent codex --yes
+    npx --yes skills@1.11.0 add "$source_dir" --skill xiaoyuzhou --agent codex --yes
 )
 test ! -e "$root/executed"
 launcher="$root/project/.agents/skills/xiaoyuzhou/scripts/run.mjs"
-cmp "$launcher" "$repo/skills/xiaoyuzhou/scripts/run.mjs"
+cmp "$launcher" "$source_dir/skills/xiaoyuzhou/scripts/run.mjs"
 cmp "$root/project/.agents/skills/xiaoyuzhou/SKILL.md" "$repo/skills/xiaoyuzhou/SKILL.md"
 TEST_INSTALLED_LAUNCHER="$launcher" node --test scripts/test_skill_launcher.mjs

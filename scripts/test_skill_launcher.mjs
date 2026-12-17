@@ -5,17 +5,19 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { assetFor, digest } from '../skills/xiaoyuzhou/scripts/run.mjs';
+const launcher = resolve(process.env.TEST_INSTALLED_LAUNCHER ?? 'dist/skills/xiaoyuzhou/scripts/run.mjs');
+const { assetFor, digest, tag } = await import(pathToFileURL(launcher).href);
+const buildVersion = readFileSync('rust/xyz-axi/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)[1];
+assert.equal(tag, `v${buildVersion}`, 'The staged Skill must pin the release under test');
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'xiaoyuzhou-launcher-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const preload = join(root, 'transport.mjs');
   const asset = assetFor(process.platform, process.arch);
-  const base = 'https://github.com/SueBwj/xiaoyuzhou-axi/releases/download/v1.0.0/';
+  const base = `https://github.com/SueBwj/xiaoyuzhou-axi/releases/download/${tag}/`;
   const assetFile = resolve('dist', asset);
   const checksumFile = resolve('dist', asset + '.sha256');
-  const launcher = resolve(process.env.TEST_INSTALLED_LAUNCHER ?? 'skills/xiaoyuzhou/scripts/run.mjs');
   writeFileSync(preload, `
     import { appendFileSync, readFileSync } from 'node:fs';
     import childProcess from 'node:child_process';
@@ -81,7 +83,7 @@ function fixture(t) {
   const binaryName = process.platform === 'win32' ? 'xyz-axi.exe' : 'xyz-axi';
   const home = (name) => join(root, name);
   const cache = (name) => join(home(name), ...(process.platform === 'darwin' ? ['Library', 'Caches'] : []), 'xiaoyuzhou-axi');
-  const entry = (name) => join(cache(name), 'v1.0.0', `${process.platform}-${process.arch}`);
+  const entry = (name) => join(cache(name), tag, `${process.platform}-${process.arch}`);
   const binary = (name) => join(entry(name), binaryName);
   let invocation = 0;
   function invoke(name, mode, args, stdout = 'pipe') {
@@ -113,7 +115,7 @@ function failure(t, result, { code, status = 1, format = 'toon', help, events, d
   assert.match(record.help, help);
   assert.ok(!result.stdout.includes(result.cwd));
   assert.doesNotMatch(result.stdout, /private response body|private stream diagnostic|private hash diagnostic|unexpected network|unexpected asset URL/);
-  assert.equal(result.stderr, downloads ? `xiaoyuzhou: downloading ${assetFor(process.platform, process.arch)} from https://github.com/SueBwj/xiaoyuzhou-axi/releases/download/v1.0.0\n` : '');
+  assert.equal(result.stderr, downloads ? `xiaoyuzhou: downloading ${assetFor(process.platform, process.arch)} from https://github.com/SueBwj/xiaoyuzhou-axi/releases/download/${tag}\n` : '');
   assert.deepEqual(result.events, events);
   t.diagnostic(JSON.stringify({ case: result.name, status: result.status, format, stdout: result.stdout,
     stderr: result.stderr, events: result.events }));
@@ -172,7 +174,7 @@ test('launcher failures report one structured error and never start an unverifie
     code: 'CACHE_IO_FAILED', help: /cache write access and free space/, events: ['fetch', 'fetch'], downloads: true,
   });
   assert.equal(existsSync(f.binary('cache-write')), false);
-  assert.deepEqual(readdirSync(join(f.cache('cache-write'), 'v1.0.0')), [`${process.platform}-${process.arch}`]);
+  assert.deepEqual(readdirSync(join(f.cache('cache-write'), tag)), [`${process.platform}-${process.arch}`]);
 
   const unlaunchable = process.platform === 'win32' ? bytes.subarray(0, 64) : bytes;
   mkdirSync(f.entry('spawn'), { recursive: true });
@@ -189,7 +191,7 @@ test('the Skill installs once and preserves the CLI contract on verified offline
   const f = fixture(t);
   const first = f.run('good', 'good', '--version');
   assert.equal(first.status, 0, first.stderr);
-  assert.equal(first.stdout, '1.0.0\n');
+  assert.equal(first.stdout, buildVersion + '\n');
   assert.match(first.stderr, /downloading/);
   assert.deepEqual(first.events, ['fetch', 'fetch', 'spawn']);
   assert.deepEqual(readFileSync(f.binary('good')), readFileSync(f.assetFile));
@@ -198,7 +200,7 @@ test('the Skill installs once and preserves the CLI contract on verified offline
     const cached = f.run('good', 'offline', flag);
     assert.equal(cached.status, 0, cached.stderr);
     assert.equal(cached.stderr, '');
-    assert.equal(cached.stdout, '1.0.0\n');
+    assert.equal(cached.stdout, buildVersion + '\n');
     assert.deepEqual(cached.events, ['spawn']);
     t.diagnostic(JSON.stringify({ flag, status: cached.status, stdout: cached.stdout, events: cached.events }));
   }
@@ -229,7 +231,9 @@ test('the Skill installs once and preserves the CLI contract on verified offline
   const local = f.run('good', 'offline', 'transcript', 'view', '--input', 'speech excerpt.json', '--format', 'json');
   assert.equal(local.status, 0, local.stderr);
   assert.equal(JSON.parse(local.stdout).segments[0].text, text);
-  assert.deepEqual(readFileSync(f.launcher), readFileSync('skills/xiaoyuzhou/scripts/run.mjs'));
+  const published = readFileSync('skills/xiaoyuzhou/scripts/run.mjs', 'utf8');
+  assert.equal(readFileSync(f.launcher, 'utf8'),
+    published.replace(/^export const tag = '[^']+';/m, `export const tag = '${tag}';`));
 
   if (process.platform !== 'win32') {
     const pipe = join(f.root, 'closed stdout');

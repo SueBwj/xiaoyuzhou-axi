@@ -38,5 +38,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: skill-binary-${{ matrix.os }}
-          path: dist/xyz-axi-*
+          path: |
+            dist/xyz-axi-*
+            dist/skills/xiaoyuzhou/
           if-no-files-found: error

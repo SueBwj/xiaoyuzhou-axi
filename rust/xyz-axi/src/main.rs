@@ -14,11 +14,9 @@ mod episode_lists;
 mod history_reads;
 #[allow(dead_code)]
 mod history_snapshot;
-#[allow(dead_code)]
 mod hook_files;
 #[cfg(test)]
 mod hook_files_tests;
-#[allow(dead_code)]
 mod hooks;
 #[cfg(test)]
 mod hooks_path_tests;
@@ -30,6 +28,7 @@ mod local_binding;
 mod network;
 #[cfg(test)]
 mod network_tests;
+mod options;
 #[allow(dead_code)]
 mod pagination;
 #[cfg(windows)]
@@ -74,6 +73,8 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
+
+const DESCRIPTION: &str = include_str!("skill_guidance.md");
 
 #[derive(Clone, Copy)]
 enum Format {
@@ -218,13 +219,50 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
     if remaining.is_empty() {
         return home(format, services);
     }
-    if remaining.contains(&"--xyz-axi-ambient-context")
+    if let Err(message) = options::prepare(&mut remaining) {
+        return error(
+            message,
+            &options::hint(&remaining),
+            format,
+            "VALIDATION_ERROR",
+            2,
+        );
+    }
+    if matches!(remaining.as_slice(), ["context", "--help" | "-h"]) {
+        return (
+            render(
+                &json!({
+                    "usage": "xyz-axi context [--format toon|json]",
+                    "description": "Preview offline session context without reading account data",
+                    "examples": ["xyz-axi context", "xyz-axi context --format json"]
+                }),
+                format,
+            ),
+            0,
+        );
+    }
+    if remaining == ["context"]
+        || remaining.contains(&"--xyz-axi-ambient-context")
         || remaining.contains(&"--xyz-axi-managed-hook")
     {
-        return if remaining == ["--xyz-axi-ambient-context"]
+        return if remaining == ["context"]
+            || remaining == ["--xyz-axi-ambient-context"]
             || remaining == ["--xyz-axi-ambient-context", "--xyz-axi-managed-hook"]
         {
-            (String::new(), 0)
+            // Session hosts consume stdout as context. Never open the account,
+            // read project data or reflect untrusted session input here.
+            (
+                render(
+                    &json!({
+                        "tool": concat!("xyz-axi ", env!("CARGO_PKG_VERSION")),
+                        "description": DESCRIPTION.trim(),
+                        "help": ["xyz-axi --help", "xyz-axi transcript --help"],
+                        "writes": "Change the queue or progress only on explicit request"
+                    }),
+                    format,
+                ),
+                0,
+            )
         } else {
             error(
                 "Invalid session integration arguments".into(),
@@ -244,14 +282,17 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
         if matches!(remaining.as_slice(), [_, _, "--help" | "-h"]) {
             return (render(&write_cli::help(group, command), format), 0);
         }
-        let help = match (group, command) {
-            ("queue", "add") => "Run xyz-axi queue add --help",
-            ("queue", "remove") => "Run xyz-axi queue remove --help",
-            _ => "Run xyz-axi progress set --help",
-        };
         let command = match write_cli::parse(&remaining) {
             Ok(command) => command,
-            Err(message) => return error(message.into(), help, format, "VALIDATION_ERROR", 2),
+            Err(message) => {
+                return error(
+                    message.into(),
+                    &options::hint(&remaining),
+                    format,
+                    "VALIDATION_ERROR",
+                    2,
+                );
+            }
         };
         let client = match services.open_client() {
             Ok(client) => client,
@@ -278,111 +319,7 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
         );
     }
     if remaining.starts_with(&["setup", "hooks"]) {
-        let args = &remaining[2..];
-        if matches!(
-            args,
-            ["--help" | "-h"] | ["status" | "uninstall", "--help" | "-h"]
-        ) {
-            return (
-                render(
-                    &json!({"usage":"xyz-axi setup hooks <status|uninstall> [--scope user|project] [--format toon|json]", "description":"Inspect or remove existing integrations; installation is not available", "default_scope":"user", "examples":["xyz-axi setup hooks status", "xyz-axi setup hooks uninstall --scope project"]}),
-                    format,
-                ),
-                0,
-            );
-        }
-        let (action, scope) = match args {
-            [] | ["install"] => (hooks::Action::Install, "user"),
-            ["status"] => (hooks::Action::Status, "user"),
-            ["uninstall"] => (hooks::Action::Uninstall, "user"),
-            ["--scope", scope] | ["install", "--scope", scope]
-                if ["user", "project"].contains(scope) =>
-            {
-                (hooks::Action::Install, *scope)
-            }
-            ["status", "--scope", scope] if ["user", "project"].contains(scope) => {
-                (hooks::Action::Status, *scope)
-            }
-            ["uninstall", "--scope", scope] if ["user", "project"].contains(scope) => {
-                (hooks::Action::Uninstall, *scope)
-            }
-            _ => {
-                let unknown = args
-                    .iter()
-                    .find(|arg| arg.starts_with('-') && !["--scope", "--help", "-h"].contains(arg));
-                let message = unknown.map_or_else(
-                    || "Invalid hooks arguments".to_owned(),
-                    |arg| format!("Unknown flag: {}", arg.split('=').next().unwrap_or("--")),
-                );
-                return error(
-                    message,
-                    "Use xyz-axi setup hooks status or uninstall with --scope user|project; installation is not available",
-                    format,
-                    "VALIDATION_ERROR",
-                    2,
-                );
-            }
-        };
-        if matches!(action, hooks::Action::Install) {
-            return error(
-                "Session integration is not available; no configuration was changed".into(),
-                &format!(
-                    "Use xyz-axi setup hooks status --scope {scope} or xyz-axi setup hooks uninstall --scope {scope} to inspect or remove existing configuration"
-                ),
-                format,
-                "HOOKS_UNAVAILABLE",
-                1,
-            );
-        }
-        let result = (|| {
-            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .ok_or("HOME_UNAVAILABLE")?;
-            let project = std::env::current_dir().map_err(|_| "CONFIG_READ_FAILED")?;
-            let executable = if matches!(action, hooks::Action::Uninstall) {
-                String::new()
-            } else {
-                let exe = std::env::current_exe().map_err(|_| "EXECUTABLE_UNAVAILABLE")?;
-                let path = std::env::var_os("PATH").unwrap_or_default();
-                hooks::executable_path(&exe, &path)?
-            };
-            let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
-                .filter(|v| !v.is_empty())
-                .map(std::path::PathBuf::from);
-            let codex = std::env::var_os("CODEX_HOME")
-                .filter(|v| !v.is_empty())
-                .map(std::path::PathBuf::from);
-            let opencode = std::env::var_os("OPENCODE_CONFIG_DIR")
-                .filter(|v| !v.is_empty())
-                .map(std::path::PathBuf::from);
-            let xdg = std::env::var_os("XDG_CONFIG_HOME")
-                .filter(|v| !v.is_empty())
-                .map(std::path::PathBuf::from);
-            let paths = hooks::config_paths(
-                std::path::Path::new(&home),
-                &project,
-                scope == "project",
-                claude.as_deref(),
-                codex.as_deref(),
-                opencode.as_deref(),
-                xdg.as_deref(),
-            );
-            hook_files::execute(action, &paths, &executable)
-        })();
-        return match result {
-            Ok(mut value) => {
-                if matches!(action, hooks::Action::Status) {
-                    value["session_context_available"] = json!(false);
-                }
-                (render(&value, format), 0)
-            }
-            Err(failure) => (
-                render(
-                    &json!({"code":failure.code, "error":"Session integration could not be updated", "affected":failure.affected, "help":format!("Inspect the affected client configurations, then use xyz-axi setup hooks status --scope {scope} or uninstall --scope {scope}")}),
-                    format,
-                ),
-                1,
-            ),
-        };
+        return hooks::run(&remaining[2..], format);
     }
     if let Some(command @ ("episode" | "transcript")) = remaining.first().copied() {
         let mut client: Option<CliClient> = None;
@@ -409,20 +346,8 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
             Ok(value) => (render(&value, format), 0),
             Err((code, message, status)) => {
                 let help = match (code, remaining.get(1).copied()) {
-                    ("VALIDATION_ERROR", Some("view")) if command == "episode" => {
-                        "Valid flags: --full, --format, --help. Use xyz-axi episode view <eid> [--full]"
-                    }
-                    ("VALIDATION_ERROR", Some("comments")) => {
-                        "Valid flags: --limit, --cursor, --order, --fields, --format, --help. Use xyz-axi episode comments <eid>"
-                    }
-                    ("VALIDATION_ERROR", Some("view")) => {
-                        "Valid flags: --input, --eid, --from, --to, --full, --format, --help"
-                    }
-                    ("VALIDATION_ERROR", Some("search")) => {
-                        "Valid flags: --input, --eid, --from, --to, --context, --limit, --full, --format, --help"
-                    }
-                    ("VALIDATION_ERROR", Some("export")) => {
-                        "Valid flags: --input, --eid, --from, --to, --output, --file-format, --format, --help"
+                    ("VALIDATION_ERROR", Some("view" | "comments" | "search" | "export")) => {
+                        return error(message, &options::hint(&remaining), format, code, status);
                     }
                     (
                         "NOT_LOGGED_IN"
@@ -518,13 +443,16 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
                 "xyz-axi history summary",
             ],
         };
-        return (
-            render(
-                &json!({"usage":usage,"description":"Read account listening history or a local 1.0.0 snapshot","options":options,"examples":examples}),
-                format,
-            ),
-            0,
-        );
+        let mut help = json!({
+            "usage":usage, "description":"Read account listening history or a local 1.0.0 snapshot",
+            "options":options, "examples":examples, "format":"--format toon (default) or json"
+        });
+        if matches!(remaining.get(1), Some(&"list" | &"recent")) {
+            help["default_fields"] = json!(history_snapshot::DEFAULT_FIELDS);
+            help["account_fields"] = json!(HISTORY_FIELDS);
+            help["local_fields"] = json!(history_snapshot::FIELDS);
+        }
+        return (render(&help, format), 0);
     }
     if remaining.first() == Some(&"history") && remaining.contains(&"--input") {
         return local_history(&remaining, format);
@@ -552,7 +480,7 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
     if matches!(remaining.as_slice(), ["progress", "--help" | "-h"]) {
         return (
             render(
-                &json!({"usage":"xyz-axi progress set <eid> --seconds <N>","description":"Update playback progress"}),
+                &json!({"usage":"xyz-axi progress set <eid> --seconds <N>","description":"Update playback progress","examples":["xyz-axi progress set --help","xyz-axi progress set EPISODE.ID --seconds 120"]}),
                 format,
             ),
             0,
@@ -562,21 +490,28 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
         return account_queue(&remaining, format, services);
     }
     let value = match remaining.as_slice() {
+        ["setup", "--help" | "-h"] => json!({
+            "usage":"xyz-axi setup hooks [install|status|uninstall] [--scope user|project]",
+            "description":"Manage optional session integrations",
+            "examples":["xyz-axi setup hooks --help","xyz-axi setup hooks status"]
+        }),
         [] | ["--help"] | ["-h"] => json!({
-            "description": "Xiaoyuzhou command line interface",
-            "usage": "xyz-axi <auth|history|stats|queue|progress|inbox|recommendations|episode|transcript> [options]",
-            "help": "Use a command's --help for its options",
-            "setup": "xyz-axi setup hooks <status|uninstall> [--scope user|project]",
+            "description": DESCRIPTION.trim(),
+            "usage": "xyz-axi <auth|history|stats|queue|progress|inbox|recommendations|episode|transcript|context|setup> [options]",
+            "help": "Use --help or -h with any command. Use --format toon (default) or json, and --version, -v or -V for the version.",
+            "setup": "xyz-axi setup hooks [install|status|uninstall] [--scope user|project]",
             "examples": ["xyz-axi episode view episode123", "xyz-axi setup hooks status --format json"]
         }),
         ["auth", "--help"] | ["auth", "-h"] => json!({
             "description": "Manage Xiaoyuzhou authentication",
             "usage": "xyz-axi auth login [--offline] [--replace] | status | logout",
-            "help": "Use --format toon or --format json"
+            "help": "Use --format toon or --format json", "examples":["xyz-axi auth status","xyz-axi auth login --help"]
         }),
         ["auth", "login", "--help"] | ["auth", "login", "-h"] => json!({
             "usage": "xyz-axi auth login [--offline] [--replace] [--format toon|json]",
-            "description": "Authenticate with the official app or run a synthetic offline login"
+            "description": "Scan a QR code in a local terminal or run a synthetic offline login",
+            "options": ["--replace replaces the existing session", "--offline uses temporary credentials for this invocation only and cannot be combined with --replace"],
+            "examples": ["xyz-axi auth login", "xyz-axi auth login --offline --format json"]
         }),
         ["auth", "status", "--help"] | ["auth", "status", "-h"] => json!({
             "usage": "xyz-axi auth status [--format toon|json]",
@@ -585,7 +520,8 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
         }),
         ["auth", "logout", "--help"] | ["auth", "logout", "-h"] => json!({
             "usage": "xyz-axi auth logout [--format toon|json]",
-            "description": "Remove local credentials without server-side revocation"
+            "description": "Remove local credentials without server-side revocation",
+            "examples": ["xyz-axi auth logout", "xyz-axi auth logout --format json"]
         }),
         ["auth", "login", options @ ..]
             if options
@@ -771,32 +707,6 @@ fn account_error_hint(code: &str) -> &'static str {
     }
 }
 
-fn current_guidance() -> Result<String, &'static str> {
-    guidance_from(include_str!("skill_guidance.md"))
-}
-
-fn guidance_from(text: &str) -> Result<String, &'static str> {
-    fn section<'a>(text: &'a str, start: &str, end: &str) -> Result<&'a str, &'static str> {
-        if text.matches(start).count() != 1 || text.matches(end).count() != 1 {
-            return Err("LOCAL_IO_ERROR");
-        }
-        let (_, rest) = text.split_once(start).ok_or("LOCAL_IO_ERROR")?;
-        let (body, _) = rest.split_once(end).ok_or("LOCAL_IO_ERROR")?;
-        Ok(body.trim())
-    }
-    let reads = section(
-        text,
-        "<!-- xyz-axi:reads:start -->",
-        "<!-- xyz-axi:reads:end -->",
-    )?;
-    let safety = section(
-        text,
-        "<!-- xyz-axi:safety:start -->",
-        "<!-- xyz-axi:safety:end -->",
-    )?;
-    Ok(format!("{reads}\n{safety}\n"))
-}
-
 fn home(format: Format, services: &mut impl AuthServices) -> (String, u8) {
     home_with_read_only(format, services, false)
 }
@@ -833,7 +743,7 @@ fn home_with_read_only(
             Ok(client) => client,
             Err("NOT_LOGGED_IN") => {
                 return Ok(
-                    json!({"bin":bin,"description":"Xiaoyuzhou listening and podcast command line interface", "status":"not_logged_in", "authenticated":false, "help":"Run xyz-axi auth login in a local terminal", "guidance":current_guidance()?}),
+                    json!({"bin":bin,"description":DESCRIPTION.trim(), "status":"not_logged_in", "authenticated":false, "help":["Run xyz-axi auth login in a local terminal", "xyz-axi transcript view --input <file>"]}),
                 );
             }
             Err(error) => return Err(error),
@@ -874,7 +784,7 @@ fn home_with_read_only(
         }
         let total = stats.as_ref().ok().map(|(value, _)| value);
         Ok(
-            json!({"bin":bin,"description":"Xiaoyuzhou listening and podcast command line interface", "status":"authenticated", "authenticated":true,
+            json!({"bin":bin,"description":DESCRIPTION.trim(), "status":"authenticated", "authenticated":true,
             "total_played_seconds":total.map(|value| value["total_played_seconds"].clone()),
             "total_played_formatted":total.map(|value| value["total_played_formatted"].clone()),
             "queue_count":queue.as_ref().ok().map(|queue| queue.ids.len()),
@@ -882,7 +792,8 @@ fn home_with_read_only(
             "queue_count_scope":"distinct_scanned",
             "queue_total_count":queue.as_ref().ok().and_then(|queue| queue.total_count()),
             "recent_history_returned":recent.as_array().map(Vec::len),
-            "recent_history":recent,"degraded":degraded,"guidance":current_guidance()?}),
+            "recent_history":recent,"degraded":degraded,
+            "help":["xyz-axi history list", "xyz-axi queue list", "xyz-axi inbox list"]}),
         )
     })();
     match result {
@@ -930,25 +841,14 @@ fn episode_list_command(
     {
         return (
             render(
-                &json!({"usage":if inbox { "xyz-axi inbox list [--limit N] [--cursor TOKEN] [--fields LIST]" } else { "xyz-axi recommendations list --kind hot|trending|new [--max-pages N] [--fields LIST] | xyz-axi recommendations list --kind editor|for-you [--cursor TOKEN] [--max-pages N] [--fields LIST]" }, "description":if inbox { "Read subscription updates" } else { "Read recommended episodes" }, "fields":episode_lists::ALLOWED_FIELDS.iter().copied().filter(|field| !inbox || *field != "rank").collect::<Vec<_>>(),"default_fields":episode_lists::DEFAULT_FIELDS, "bounds":if inbox { "limit 1 to 100, default 20" } else { "max-pages 1 to 8, default 1" }, "examples":if inbox { ["xyz-axi inbox list", "xyz-axi inbox list --limit 40 --fields eid,title"] } else { ["xyz-axi recommendations list --kind hot", "xyz-axi recommendations list --kind editor --max-pages 2"] }}),
+                &json!({"usage":if inbox { "xyz-axi inbox list [--limit N] [--cursor TOKEN] [--fields LIST]" } else { "xyz-axi recommendations list --kind hot|trending|new [--max-pages N] [--fields LIST] | xyz-axi recommendations list --kind editor|for-you [--cursor TOKEN] [--max-pages N] [--fields LIST]" }, "description":if inbox { "Read subscription updates" } else { "Read recommended episodes" }, "fields":episode_lists::ALLOWED_FIELDS.iter().copied().filter(|field| !inbox || *field != "rank").collect::<Vec<_>>(),"default_fields":episode_lists::DEFAULT_FIELDS, "format":"--format toon (default) or json", "bounds":if inbox { "limit 1 to 100, default 20" } else { "max-pages 1 to 8, default 1" }, "examples":if inbox { ["xyz-axi inbox list", "xyz-axi inbox list --limit 40 --fields eid,title"] } else { ["xyz-axi recommendations list --kind hot", "xyz-axi recommendations list --kind editor --max-pages 2"] }}),
                 format,
             ),
             0,
         );
     }
-    let invalid = |reason: String| {
-        error(
-            reason,
-            if inbox {
-                "Valid flags: --limit, --cursor, --fields, --format, --help"
-            } else {
-                "Valid flags: --kind, --cursor, --max-pages, --fields, --format, --help"
-            },
-            format,
-            "VALIDATION_ERROR",
-            2,
-        )
-    };
+    let invalid =
+        |reason: String| error(reason, &options::hint(args), format, "VALIDATION_ERROR", 2);
     if args.get(1) != Some(&"list") {
         return invalid("Expected list subcommand".into());
     }
@@ -1068,48 +968,39 @@ fn episode_list_command(
     }
 }
 
+fn partial_read(value: &mut Value, code: &str, reason: &str, args: &[&str], format: Format) {
+    value["code"] = json!(code);
+    value["error"] = json!(reason);
+    value["retry_argv"] = rerun_argv(args[0], &args[1..], format.name());
+    let mut hints = value
+        .get("help")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    hints.push(json!("Use retry_argv to repeat this read"));
+    value["help"] = json!(hints);
+}
+
+const HISTORY_FIELDS: &[&str] = &[
+    "eid",
+    "title",
+    "podcast_title",
+    "progress_seconds",
+    "progress_status",
+    "duration_seconds",
+    "is_finished",
+    "played_at",
+];
+
 fn account_history(
     args: &[&str],
     format: Format,
     services: &mut impl AuthServices,
 ) -> (String, u8) {
-    const DEFAULT: &[&str] = &["eid", "title", "podcast_title", "progress_seconds"];
-    const ALLOWED: &[&str] = &[
-        "eid",
-        "title",
-        "podcast_title",
-        "progress_seconds",
-        "progress_status",
-        "duration_seconds",
-        "is_finished",
-        "played_at",
-    ];
     let recent = args[1] == "recent";
     let summary = args[1] == "summary";
-    if args.len() == 3 && matches!(args[2], "--help" | "-h") {
-        return (
-            render(
-                &json!({"usage":format!("xyz-axi history {} [--fields LIST] [--input FILE]",args[1]),"description":"Read listening history and playback progress","fields":ALLOWED,"default_fields":DEFAULT}),
-                format,
-            ),
-            0,
-        );
-    }
-    let invalid = |reason: String| {
-        error(
-            reason,
-            if summary {
-                "Valid flags: --max-pages, --format, --help"
-            } else if recent {
-                "Valid flags: --fields, --format, --help"
-            } else {
-                "Valid flags: --limit, --cursor, --fields, --format, --help"
-            },
-            format,
-            "VALIDATION_ERROR",
-            2,
-        )
-    };
+    let invalid =
+        |reason: String| error(reason, &options::hint(args), format, "VALIDATION_ERROR", 2);
     let mut limit = None;
     let mut cursor = None;
     let mut fields = None;
@@ -1149,12 +1040,12 @@ fn account_history(
     }
     let fields: Vec<_> = fields
         .map(|v| v.split(',').collect())
-        .unwrap_or_else(|| DEFAULT.to_vec());
+        .unwrap_or_else(|| history_snapshot::DEFAULT_FIELDS.to_vec());
     let mut seen = std::collections::HashSet::new();
     if fields.is_empty()
         || fields
             .iter()
-            .any(|field| !ALLOWED.contains(field) || !seen.insert(*field))
+            .any(|field| !HISTORY_FIELDS.contains(field) || !seen.insert(*field))
     {
         return invalid("Invalid --fields".into());
     }
@@ -1173,14 +1064,56 @@ fn account_history(
     })();
     match result {
         Ok((mut value, status)) => {
+            let selected = fields.join(",");
             if let Some(token) = value.get("next_cursor").and_then(Value::as_str) {
-                value["help"] = json!([format!(
-                    "xyz-axi history list --limit {} --fields {} --cursor {} --format {fmt}",
-                    limit.unwrap_or(20),
-                    fields.join(","),
-                    token,
-                    fmt = format.name(),
-                )]);
+                let bound = limit.unwrap_or(20).to_string();
+                value["next_argv"] = rerun_argv(
+                    "history",
+                    &[
+                        "list", "--limit", &bound, "--fields", &selected, "--cursor", token,
+                    ],
+                    format.name(),
+                );
+                value["help"] = json!(["Use next_argv for the next history page"]);
+            } else if summary && value["has_more"] == true {
+                let pages = max_pages.unwrap_or(2);
+                if pages < 20 {
+                    let higher = (pages * 2).min(20).to_string();
+                    value["more_argv"] = rerun_argv(
+                        "history",
+                        &["summary", "--max-pages", &higher],
+                        format.name(),
+                    );
+                    value["help"] = json!(["Use more_argv to summarize more pages"]);
+                } else {
+                    value["help"] = json!([
+                        "The summary stops at 20 pages. Use xyz-axi history list to page through individual episodes"
+                    ]);
+                }
+            } else if value["has_more"] == true {
+                let larger = value["scanned"].as_u64().unwrap_or(0).clamp(20, 100);
+                if recent || larger > limit.unwrap_or(20) as u64 {
+                    let bound = larger.to_string();
+                    let mut more = vec!["list", "--limit", &bound, "--fields", &selected];
+                    if let Some(token) = cursor {
+                        more.extend(["--cursor", token]);
+                    }
+                    value["more_argv"] = rerun_argv("history", &more, format.name());
+                    value["help"] = json!(["Use more_argv to expand this history page"]);
+                } else {
+                    value["help"] = json!([
+                        "The service returned more than 100 rows. No safe continuation is available for this page"
+                    ]);
+                }
+            }
+            if status != 0 {
+                partial_read(
+                    &mut value,
+                    "INCOMPLETE_PROGRESS",
+                    "Some playback positions could not be verified",
+                    args,
+                    format,
+                );
             }
             if let Some(rows) = value.get_mut("rows").and_then(Value::as_array_mut) {
                 for row in rows {
@@ -1221,15 +1154,8 @@ fn account_queue(args: &[&str], format: Format, services: &mut impl AuthServices
             0,
         );
     }
-    let invalid = |reason: String| {
-        error(
-            reason,
-            "Valid flags: --limit, --fields, --format, --help",
-            format,
-            "VALIDATION_ERROR",
-            2,
-        )
-    };
+    let invalid =
+        |reason: String| error(reason, &options::hint(args), format, "VALIDATION_ERROR", 2);
     let mut limit = None;
     let mut fields = None;
     let mut i = 2;
@@ -1279,6 +1205,20 @@ fn account_queue(args: &[&str], format: Format, services: &mut impl AuthServices
                     format.name(),
                 );
                 value["help"] = json!(["Use more_argv to return more of the scanned queue"]);
+            }
+            if status != 0 {
+                let (code, reason) = if value["revision_changed"] == true {
+                    (
+                        "QUEUE_CHANGED",
+                        "The playback queue changed during this read",
+                    )
+                } else {
+                    (
+                        "INCOMPLETE_PROGRESS",
+                        "Some playback positions could not be verified",
+                    )
+                };
+                partial_read(&mut value, code, reason, args, format);
             }
             if let Some(rows) = value.get_mut("rows").and_then(Value::as_array_mut) {
                 for row in rows {
@@ -1365,7 +1305,17 @@ fn account_stats(args: &[&str], format: Format, services: &mut impl AuthServices
             for field in fields {
                 selected.insert(field.into(), value[field].clone());
             }
-            (render(&Value::Object(selected), format), status)
+            let mut result = Value::Object(selected);
+            if status != 0 {
+                partial_read(
+                    &mut result,
+                    "INVALID_DURATION",
+                    "The service returned an invalid listening duration",
+                    args,
+                    format,
+                );
+            }
+            (render(&result, format), status)
         }
         Err(code) => error(
             "Account statistics could not be read".into(),
@@ -1381,11 +1331,7 @@ fn local_history(args: &[&str], format: Format) -> (String, u8) {
     let invalid = |message: &str| {
         error(
             message.into(),
-            match args.get(1).copied() {
-                Some("summary") => "Valid flags: --input, --format, --help",
-                Some("recent") => "Valid flags: --input, --fields, --format, --help",
-                _ => "Valid flags: --input, --limit, --fields, --format, --help",
-            },
+            &options::hint(args),
             format,
             "VALIDATION_ERROR",
             2,
@@ -1465,7 +1411,36 @@ fn local_history(args: &[&str], format: Format) -> (String, u8) {
         snapshot.list(limit, &selected, action == "recent")
     };
     match result {
-        Ok((value, status)) => (render(&value, format), status),
+        Ok((mut value, status)) => {
+            let mut hints = Vec::new();
+            if status != 0 {
+                value["code"] = json!("INCOMPLETE_HISTORY");
+                value["error"] = json!("The export does not establish complete history coverage");
+                hints.push("Use a complete export or run xyz-axi history list for account data");
+            }
+            if value["truncated"] == true {
+                let count = value["local_history_count"].as_u64().unwrap_or_default();
+                let higher = count.min(100).to_string();
+                if action == "recent" || limit < 100 {
+                    let fields = selected.join(",");
+                    value["more_argv"] = rerun_argv(
+                        "history",
+                        &[
+                            "list", "--input", input, "--limit", &higher, "--fields", &fields,
+                        ],
+                        format.name(),
+                    );
+                    hints.push("Use more_argv to list more rows from this export");
+                }
+                if count > 100 {
+                    hints.push("Local lists show at most 100 rows. Use xyz-axi history summary --input <file> for totals");
+                }
+            }
+            if !hints.is_empty() {
+                value["help"] = json!(hints);
+            }
+            (render(&value, format), status)
+        }
         Err(reason) => invalid(reason),
     }
 }
@@ -1562,7 +1537,7 @@ mod cli_tests {
             (&["queue", "add"], "Missing required <eid>"),
             (
                 &["queue", "remove", eid, "--access-token=private-value"],
-                "Unsupported flag for queue updates",
+                "Unknown or unsupported argument: --access-token",
             ),
             (&["queue", "add", "private/value"], "Invalid <eid>"),
             (
@@ -1588,7 +1563,7 @@ mod cli_tests {
             ),
             (
                 &["progress", "set", eid, "--access-token=private-value"],
-                "Unsupported flag for progress set",
+                "Unknown or unsupported argument: --access-token",
             ),
         ];
         for (command, expected) in cases {
@@ -1602,10 +1577,9 @@ mod cli_tests {
                 value["error"].as_str().unwrap().starts_with(expected),
                 "{output}"
             );
-            assert_eq!(
-                value["help"],
-                format!("Run xyz-axi {} {} --help", command[0], command[1])
-            );
+            let hint = value["help"].as_str().unwrap();
+            assert!(hint.contains(&format!("xyz-axi {} {} --help", command[0], command[1])));
+            assert!(hint.contains("--format"));
             assert!(!output.contains("private"), "{output}");
             assert!(!output.contains("9223372036854775808"), "{output}");
         }
@@ -2270,20 +2244,6 @@ mod cli_tests {
     }
 
     #[test]
-    fn approved_home_guidance_survives_episode_wording_changes() {
-        let text = include_str!("skill_guidance.md").replace(
-            "Run `xyz-axi episode --help`",
-            "Explore `xyz-axi episode --help`",
-        );
-        let result = guidance_from(&text);
-        assert!(result.is_ok());
-        let guidance = result.unwrap();
-        assert!(guidance.contains("Explore `xyz-axi episode --help`"));
-        assert!(guidance.contains("xyz-axi transcript --help"));
-        assert!(!guidance.contains("xyz-axi queue add --help"));
-    }
-
-    #[test]
     fn approved_help_lists_available_commands_and_scoped_options() {
         let mut auth = MemoryAuth {
             active: false,
@@ -2400,11 +2360,14 @@ mod cli_tests {
         assert_eq!(code, 0);
         let value: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(value["status"], "not_logged_in");
-        let guidance = value["guidance"].as_str().unwrap();
-        assert!(guidance.contains("Never pass credentials"));
-        assert!(guidance.contains("xyz-axi queue list --help"));
-        assert!(!guidance.contains("xyz-axi queue add --help"));
-        assert!(guidance.contains("xyz-axi transcript --help"));
+        assert!(value.get("guidance").is_none());
+        assert!(
+            value["help"][0]
+                .as_str()
+                .unwrap()
+                .contains("xyz-axi auth login")
+        );
+        assert!(output.len() < 512);
         assert_eq!(auth.client_calls, 1);
     }
 
@@ -2467,11 +2430,18 @@ mod cli_tests {
                             match total_case {
                                 1 => json!({"data":{}}),
                                 2 => json!({"data":{"totalPlayedSeconds":null}}),
+                                5 => json!({"data":{"totalPlayedSeconds":-1}}),
                                 _ => json!({"data":{"totalPlayedSeconds":0,"subscriptionCount":3}}),
                             }
                         }
                         network::Operation::PlaylistPull => {
                             json!({"data":{"list":[],"sha":"rev-1"}})
+                        }
+                        network::Operation::HistoryList if total_case == 6 => {
+                            json!({"data":[{"episode":{"eid":"ep-a"}},{"episode":{"eid":"ep-b"}}]})
+                        }
+                        network::Operation::PlaybackProgressList if total_case == 6 => {
+                            return Err("REQUEST_FAILED");
                         }
                         network::Operation::HistoryList if total_case == 4 => {
                             json!({"data":[{"episode":{"eid":"ep-a","title":"First episode","podcast":{"pid":"show-a","title":"A show"}}}]})
@@ -2528,7 +2498,8 @@ mod cli_tests {
         assert_eq!(home_value["authenticated"], true);
         assert_eq!(home_value["queue_count"], 0);
         assert_eq!(home_value["total_played_seconds"], 0);
-        assert_eq!(home_value["guidance"], current_guidance().unwrap());
+        assert!(home_value.get("guidance").is_none());
+        assert_eq!(home_value["help"][0], "xyz-axi history list");
         for forbidden in ["RefreshToken", "PlaylistPatch", "PlaybackProgressUpdate"] {
             assert!(!calls.lock().unwrap().iter().any(|call| call == forbidden));
         }
@@ -2582,6 +2553,53 @@ mod cli_tests {
                 .count(),
             1
         );
+        calls.lock().unwrap().clear();
+        auth.total_case = 5;
+        let (output, status) = run(
+            &args(&[
+                "stats",
+                "--fields",
+                "subscription_count",
+                "--format",
+                "json",
+            ]),
+            false,
+            &mut auth,
+        );
+        assert_eq!(status, 1, "{output}");
+        let stats: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(stats["code"], "INVALID_DURATION");
+        assert_eq!(
+            stats["retry_argv"],
+            json!([
+                "xyz-axi",
+                "stats",
+                "--fields",
+                "subscription_count",
+                "--format",
+                "json"
+            ])
+        );
+        auth.total_case = 6;
+        let (output, status) = run(
+            &args(&[
+                "history", "list", "--limit", "1", "--fields", "eid", "--format", "json",
+            ]),
+            false,
+            &mut auth,
+        );
+        assert_eq!(status, 1, "{output}");
+        let history: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(history["code"], "INCOMPLETE_PROGRESS");
+        assert_eq!(history["rows"], json!([{"eid":"ep-a"}]));
+        assert_eq!(
+            history["more_argv"],
+            json!([
+                "xyz-axi", "history", "list", "--limit", "20", "--fields", "eid", "--format",
+                "json"
+            ])
+        );
+        assert_eq!(history["help"].as_array().unwrap().len(), 2);
         calls.lock().unwrap().clear();
         auth.total_case = 3;
         let (output, status) = home_with_read_only(Format::Json, &mut auth, true);

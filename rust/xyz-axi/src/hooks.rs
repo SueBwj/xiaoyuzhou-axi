@@ -305,6 +305,132 @@ pub fn config_paths(
     ]
 }
 
+fn configure(action: Action, project_scope: bool) -> Result<Value, crate::hook_files::HookFailure> {
+    fn directory(key: &str) -> Option<PathBuf> {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+    let home =
+        directory(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or("HOME_UNAVAILABLE")?;
+    let project = std::env::current_dir().map_err(|_| "CONFIG_READ_FAILED")?;
+    let paths = config_paths(
+        &home,
+        &project,
+        project_scope,
+        directory("CLAUDE_CONFIG_DIR").as_deref(),
+        directory("CODEX_HOME").as_deref(),
+        directory("OPENCODE_CONFIG_DIR").as_deref(),
+        directory("XDG_CONFIG_HOME").as_deref(),
+    );
+    for path in &paths {
+        if !path.is_absolute() {
+            return Err("INVALID_CONFIG_PATH".into());
+        }
+        // A checkout must not redirect edits through .claude, .codex or
+        // .opencode symlinks to unrelated configuration outside the project.
+        if project_scope && let Ok(relative) = path.strip_prefix(&project) {
+            let mut current = project.clone();
+            for component in relative {
+                current.push(component);
+                if current.is_symlink() {
+                    return Err("INVALID_CONFIG_PATH".into());
+                }
+            }
+        }
+    }
+    let executable = if matches!(action, Action::Uninstall) {
+        String::new()
+    } else {
+        let exe = std::env::current_exe().map_err(|_| "EXECUTABLE_UNAVAILABLE")?;
+        executable_path(&exe, &std::env::var_os("PATH").unwrap_or_default())?
+    };
+    crate::hook_files::execute(action, &paths, &executable)
+}
+
+pub fn run(args: &[&str], format: crate::Format) -> (String, u8) {
+    use crate::{error, render};
+    let (action, name, tail) = match args {
+        ["status", tail @ ..] => (Action::Status, "status", tail),
+        ["uninstall", tail @ ..] => (Action::Uninstall, "uninstall", tail),
+        ["install", tail @ ..] => (Action::Install, "install", tail),
+        _ => (Action::Install, "install", args),
+    };
+    if matches!(tail, ["--help" | "-h"]) {
+        let command = if args.len() == 1 {
+            "setup hooks [install|status|uninstall]".to_owned()
+        } else {
+            format!("setup hooks {name}")
+        };
+        let description = match action {
+            Action::Install => {
+                "Install or repair offline context for Claude Code, Codex and OpenCode. Both scopes enable the shared Codex hooks feature."
+            }
+            Action::Status => {
+                "Inspect configuration and detect outdated paths without editing files."
+            }
+            Action::Uninstall => {
+                "Remove managed entries only. The shared Codex hooks feature stays enabled."
+            }
+        };
+        return (
+            render(
+                &json!({
+                    "usage":format!("xyz-axi {command} [--scope user|project] [--format toon|json]"),
+                    "description":description,"default_scope":"user",
+                    "examples":[format!("xyz-axi setup hooks {name}"),format!("xyz-axi setup hooks {name} --scope project")]
+                }),
+                format,
+            ),
+            0,
+        );
+    }
+    let scope = match tail {
+        [] => "user",
+        ["--scope", scope @ ("user" | "project")] => *scope,
+        _ => {
+            return error(
+                "Invalid hooks arguments".into(),
+                "Use xyz-axi setup hooks [install|status|uninstall] [--scope user|project] [--format toon|json]",
+                format,
+                "VALIDATION_ERROR",
+                2,
+            );
+        }
+    };
+    match configure(action, scope == "project") {
+        Ok(mut value) => {
+            value["scope"] = json!(scope);
+            let ready = value["claude_installed"] == true
+                && value["codex_installed"] == true
+                && value["opencode_installed"] == true
+                && value["codex_feature_enabled"] == true
+                && value["path_drift"] == false;
+            value["session_context_available"] = json!(ready);
+            if ready {
+                value["help"] = json!([
+                    "xyz-axi context",
+                    format!("xyz-axi setup hooks uninstall --scope {scope}")
+                ]);
+            } else if matches!(action, Action::Status) {
+                value["help"] = json!([format!("xyz-axi setup hooks install --scope {scope}")]);
+            }
+            (render(&value, format), 0)
+        }
+        Err(failure) => (
+            render(
+                &json!({
+                    "code":failure.code, "error":format!("Session integration {name} failed"),
+                    "affected":failure.affected,
+                    "help":format!("Check configuration paths, file permissions and syntax, then run xyz-axi setup hooks {name} --scope {scope}")
+                }),
+                format,
+            ),
+            1,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod launch_tests {
     use super::*;

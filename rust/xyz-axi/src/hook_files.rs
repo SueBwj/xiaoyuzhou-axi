@@ -198,17 +198,36 @@ pub fn execute(
         }),
         _ => {}
     }
-    let changed = !edits.is_empty();
+    // Do not write files that status and uninstall would later refuse to read.
+    if edits.iter().any(|edit| {
+        edit.after
+            .as_ref()
+            .is_some_and(|text| text.len() as u64 > MAX_CONFIG)
+    }) {
+        return Err("INVALID_CONFIG".into());
+    }
     apply_edits(&edits, write_value)?;
-    let actual = match action {
-        Action::Install => [true, true, true],
-        Action::Uninstall => [false, false, false],
+    for edit in &edits {
+        if read(&edit.path)? != edit.after {
+            return Err(HookFailure {
+                code: "CONFIG_CHANGED",
+                affected: vec![edit.host],
+            });
+        }
+    }
+    let installed = match action {
+        Action::Install => [true; 3],
+        Action::Uninstall => [false; 3],
         Action::Status => [states[0], states[1], states[2]],
     };
-    let drifted = matches!(action, Action::Status) && drift.iter().any(|v| *v);
-    Ok(
-        json!({"claude_installed":actual[0],"codex_installed":actual[1],"codex_feature_enabled":matches!(action, Action::Install) || !needs_feature,"opencode_installed":actual[2],"path_drift":drifted,"changed":changed}),
-    )
+    Ok(json!({
+        "claude_installed": installed[0],
+        "codex_installed": installed[1],
+        "codex_feature_enabled": matches!(action, Action::Install) || !needs_feature,
+        "opencode_installed": installed[2],
+        "path_drift": matches!(action, Action::Status) && drift.iter().any(|v| *v),
+        "changed": !edits.is_empty()
+    }))
 }
 
 #[cfg(test)]

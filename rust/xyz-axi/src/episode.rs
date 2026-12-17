@@ -311,7 +311,7 @@ where
 {
     if args == ["--help"] || args == ["-h"] {
         return Ok(
-            json!({"usage":"xyz-axi episode <view|comments> <eid> [options]", "description":"Inspect an episode or its primary comments"}),
+            json!({"usage":"xyz-axi episode <view|comments> <eid> [options]", "description":"Inspect an episode or its primary comments","examples":["xyz-axi episode view --help","xyz-axi episode comments --help"]}),
         );
     }
     let action = args
@@ -323,9 +323,9 @@ where
     }
     if args.len() == 2 && ["--help", "-h"].contains(&args[1]) {
         return Ok(if action == "view" {
-            json!({"usage":"xyz-axi episode view <eid> [--full]", "description":"Read episode details with a 1,000-character preview"})
+            json!({"usage":"xyz-axi episode view <eid> [--full] [--format toon|json]", "description":"Read episode details with a 1,000-character preview. Use --full for complete text.", "examples":["xyz-axi episode view episode123","xyz-axi episode view episode123 --full --format json"]})
         } else {
-            json!({"usage":"xyz-axi episode comments <eid> [--limit N] [--cursor token] [--order hot|time|timestamp] [--fields fields]", "description":"Read primary comments for an episode", "limit":"1 to 100, default 20", "default_order":"hot", "fields":COMMENT_FIELDS, "default_fields":COMMENT_DEFAULT, "preview_graphemes":COMMENT_PREVIEW, "examples":["xyz-axi episode comments episode123", "xyz-axi episode comments episode123 --order time --fields id,author_nickname,text --format json"]})
+            json!({"usage":"xyz-axi episode comments <eid> [--limit N] [--cursor token] [--order hot|time|timestamp] [--fields fields] [--format toon|json]", "description":"Read primary comments for an episode", "limit":"1 to 100, default 20", "default_order":"hot", "fields":COMMENT_FIELDS, "default_fields":COMMENT_DEFAULT, "preview_graphemes":COMMENT_PREVIEW, "examples":["xyz-axi episode comments episode123", "xyz-axi episode comments episode123 --order time --fields id,author_nickname,text --format json"]})
         });
     }
     let mut eid = None;
@@ -405,7 +405,11 @@ where
     if action == "view" {
         let response = request(Operation::EpisodeGet, Some(eid), None)
             .map_err(|code| failure(code, "Unable to fetch episode"))?;
-        return render_view(&response, eid, full);
+        let mut view = render_view(&response, eid, full)?;
+        if view["truncated"] == true {
+            view["full_argv"] = crate::rerun_argv("episode", &["view", eid, "--full"], format);
+        }
+        return Ok(view);
     }
     let mut body = json!({"owner":{"id":eid,"type":"EPISODE"},"order":order.to_ascii_uppercase(),"limit":limit});
     if let Some(cursor) = &cursor {

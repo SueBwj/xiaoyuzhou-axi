@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-const FIELDS: &[&str] = &[
+pub const FIELDS: &[&str] = &[
     "eid",
     "title",
     "podcast_title",

@@ -44,14 +44,27 @@ fn approved_write_commands_validate_before_the_client_is_available() {
 }
 
 #[test]
-fn approved_session_hook_fails_closed_until_trust_and_readonly_home_exist() {
+fn session_hook_only_returns_offline_tool_context() {
     for args in [
         vec!["--xyz-axi-ambient-context"],
         vec!["--xyz-axi-ambient-context", "--xyz-axi-managed-hook"],
     ] {
         let output = run(&args);
         assert_eq!(output.status.code(), Some(0));
-        assert!(output.stdout.is_empty());
+        let context = String::from_utf8(output.stdout).unwrap();
+        assert!(context.contains(concat!("xyz-axi ", env!("CARGO_PKG_VERSION"))));
+        assert!(context.contains("xyz-axi --help"));
+        assert!(context.len() < 320);
+        assert_eq!(context.as_bytes(), run(&["context"]).stdout);
+        for key in [
+            "authenticated",
+            "recent_history",
+            "queue_count",
+            "total_played",
+            "guidance",
+        ] {
+            assert!(!context.contains(key));
+        }
         assert!(output.stderr.is_empty());
     }
     let output = run(&["--xyz-axi-ambient-context", "auth", "status"]);

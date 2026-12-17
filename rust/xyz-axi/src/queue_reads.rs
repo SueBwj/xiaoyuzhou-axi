@@ -69,6 +69,9 @@ where
         json!({"eid":item.eid,"title":item.title,"podcast_title":item.podcast,"duration_seconds":item.duration,"progress_seconds":seconds,"progress_status":state.map(|p| p.status).unwrap_or("unknown"),"remaining_seconds":remaining})
     }).collect();
     let mut value = json!({"source":"account","returned":rows.len(),"queue_count":queue.ids.len(),"queue_count_scope":"distinct_scanned","total_count":queue.total_count(),"page_budget_reached":queue.has_more,"truncated":queue.has_more || queue.ids.len() > limit,"has_more":queue.has_more || queue.ids.len() > limit,"rows":rows,"progress_coverage":if complete { "complete" } else { "partial" }});
+    if queue.revision_changed {
+        value["revision_changed"] = json!(true);
+    }
     if selected.is_empty() {
         value["message"] = json!("Your playback queue is empty");
     }

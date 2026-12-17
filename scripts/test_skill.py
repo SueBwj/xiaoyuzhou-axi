@@ -24,7 +24,7 @@ class SkillGenerationTests(unittest.TestCase):
             skill = target.read_text(encoding="utf-8")
             self.assertIn("`node <skill-dir>/scripts/run.mjs auth login --help`", skill)
             self.assertNotIn("`xyz-axi", skill)
-            self.assertIn("`xyz-axi auth login --help`", source.read_text(encoding="utf-8"))
+            self.assertIn(source.read_text(encoding="utf-8").strip(), skill)
             check = subprocess.run([sys.executable, str(script), "--check"], capture_output=True)
             self.assertEqual(check.returncode, 0, check.stderr)
             target.write_bytes(target.read_bytes() + b"\ndrift\n")

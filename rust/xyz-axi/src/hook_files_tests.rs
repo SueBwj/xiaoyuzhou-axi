@@ -114,3 +114,18 @@ fn inline_codex_features_support_install_status_and_uninstall() {
     hook_files::execute(Action::Uninstall, &paths, "xyz-axi").unwrap();
     assert_eq!(fs::read_to_string(&paths[2]).unwrap(), config);
 }
+
+#[test]
+fn oversized_hook_update_leaves_all_hosts_unchanged() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = hooks::config_paths(home.path(), home.path(), false, None, None, None, None);
+    fs::create_dir_all(paths[1].parent().unwrap()).unwrap();
+    let original = serde_json::json!({"note":"a".repeat(1024 * 1024 - 32)}).to_string();
+    fs::write(&paths[1], &original).unwrap();
+    let failure = hook_files::execute(Action::Install, &paths, "/example/xyz-axi").unwrap_err();
+    assert_eq!(failure.code, "INVALID_CONFIG");
+    assert!(!paths[0].exists());
+    assert_eq!(fs::read_to_string(&paths[1]).unwrap(), original);
+    assert!(!paths[2].exists());
+    assert!(!paths[3].exists());
+}
