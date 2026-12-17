@@ -30,3 +30,13 @@ jobs:
         shell: pwsh
         run: ./scripts/test_windows.ps1
       - run: cargo build --workspace --locked --release
+      - run: node scripts/package_skill.mjs
+      - if: runner.os != 'Linux'
+        run: node --test scripts/test_skill_launcher.mjs
+      - if: runner.os == 'Linux'
+        run: bash scripts/test_skill_install.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skill-binary-${{ matrix.os }}
+          path: dist/xyz-axi-*
+          if-no-files-found: error

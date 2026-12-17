@@ -18,7 +18,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    generated = HEADER + SOURCE.read_text(encoding="utf-8")
+    guidance = SOURCE.read_text(encoding="utf-8").replace("`xyz-axi", "`node <skill-dir>/scripts/run.mjs")
+    generated = HEADER + """Run the examples with `<skill-dir>` replaced by the absolute path of this Skill's directory. Quote the script path if it contains spaces. Use Node.js 22 or later. The first command downloads and verifies the pinned GitHub release binary; subsequent commands reuse the verified local copy. No separate CLI installation is needed.
+
+Only change the queue or playback progress when explicitly requested. The user completes QR login in their own interactive terminal.
+
+""" + guidance
     if args.check:
         if not TARGET.is_file() or TARGET.read_text(encoding="utf-8") != generated:
             print("Skill is stale; run python scripts/skill.py", file=sys.stderr)
