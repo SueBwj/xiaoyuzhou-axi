@@ -19,8 +19,8 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Self {
-        // The hosted runner's default temp ancestors are not part of the ACL fixture.
-        // CI supplies its scratch volume; local runs still use the OS temp directory.
+        // CI isolates the native tests on an NTFS volume with a known root owner.
+        // Local runs can supply a fixture root or use the OS temp directory.
         let base = std::env::var_os("XYZ_AXI_BINDING_TEST_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);

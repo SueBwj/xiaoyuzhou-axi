@@ -23,41 +23,10 @@ jobs:
         with:
           node-version: '22'
       - run: node --experimental-vm-modules scripts/test_hook_plugin.mjs
-      - name: Compare Windows scratch ancestry
+      - if: runner.os != 'Windows'
+        run: cargo test --workspace --locked
+      - name: Run Windows Rust tests with an isolated NTFS fixture
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          function Show-OwnerChain($label, $path) {
-            $entry = [IO.DirectoryInfo]::new($path)
-            $depth = 0
-            while ($entry) {
-              $sid = (Get-Acl -LiteralPath $entry.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
-              $class = switch ($sid) {
-                $user { 'current user'; break }
-                'S-1-5-18' { 'SYSTEM'; break }
-                'S-1-5-32-544' { 'Administrators'; break }
-                default { 'outside the owner allowlist' }
-              }
-              Write-Output "$label depth ${depth}: $class (volume root: $($null -eq $entry.Parent))"
-              $entry = $entry.Parent
-              $depth++
-            }
-          }
-          Show-OwnerChain 'OS temp' ([IO.Path]::GetTempPath())
-          Show-OwnerChain 'Runner temp' $env:RUNNER_TEMP
-      - run: cargo test --workspace --locked
-        env:
-          XYZ_AXI_BINDING_TEST_ROOT: ${{ runner.temp }}
-      - name: Repeat Windows binding ACL tests
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          XYZ_AXI_BINDING_TEST_ROOT: ${{ runner.temp }}
-        run: |
-          foreach ($trial in 1..10) {
-            Write-Output "Binding ACL trial $trial"
-            cargo test --workspace --locked --bin xyz-axi local_binding::windows_store::tests
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+        run: ./scripts/test_windows.ps1
       - run: cargo build --workspace --locked --release
