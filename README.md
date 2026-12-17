@@ -21,6 +21,10 @@ npx skills add SueBwj/xiaoyuzhou-axi --skill xiaoyuzhou
 
 Installation copies the Skill and its launcher without running them. On first use, the launcher downloads the pinned GitHub release binary and its SHA-256 checksum, verifies the binary, and caches it for offline reuse. No separate CLI installation or PATH change is needed. The launcher targets Apple Silicon macOS, x64 Linux, and x64 Windows. It requires the `v1.0.0` release assets; until those assets are published, use the local Cargo build below.
 
+If the Skill cannot start the binary, the launcher writes one `code`, `error`, and `help` record to stdout in TOON (or JSON with `--format json`) and exits 1, even if the stdout pipe has no reader. A missing value, invalid value, or repeat of `--format` uses TOON and exits 2, or exits 0 if the stdout pipe has no reader, matching the binary. Download notices are on stderr. After the binary starts, its output and exit status pass through unchanged.
+
+If the launcher reports `CACHE_INTEGRITY_FAILED`, remove only `xiaoyuzhou-axi/v1.0.0` under the launcher cache and rerun with a network connection. The cache base is `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, and `%LOCALAPPDATA%` or `~/AppData/Local` on Windows. Overrides must be absolute paths.
+
 For account features, run `node "<skill-dir>/scripts/run.mjs" auth login` with the installed Skill directory in your interactive terminal and complete the QR scan.
 
 Use `xyz-axi setup hooks status` to inspect existing integrations and `xyz-axi setup hooks uninstall` to remove managed entries. Add `--scope project` for project-scoped entries. Hook installation and session context are currently unavailable. Codex's shared user feature switch remains enabled after uninstall. User-scope configuration follows `CODEX_HOME` and `CLAUDE_CONFIG_DIR` when set. OpenCode uses `OPENCODE_CONFIG_DIR`, or `XDG_CONFIG_HOME` when that override is absent.
