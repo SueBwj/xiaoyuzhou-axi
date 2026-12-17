@@ -11,9 +11,15 @@ pub enum Command<'a> {
 
 pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, &'static str> {
     match args {
-        ["queue", action @ ("add" | "remove"), eid] if network::valid_episode_id(eid) => {
-            Ok(Command::Queue { action, eid })
-        }
+        ["queue", action @ ("add" | "remove"), tail @ ..] => match tail {
+            [] => Err("Missing required <eid>"),
+            [eid] if network::valid_episode_id(eid) => Ok(Command::Queue { action, eid }),
+            args if args.iter().any(|arg| arg.starts_with('-')) => {
+                Err("Unsupported flag for queue updates; use --format to select output")
+            }
+            [_] => Err("Invalid <eid>; use an episode ID"),
+            _ => Err("Unexpected argument; provide exactly one <eid>"),
+        },
         ["progress", "set", tail @ ..] => {
             let (eid, seconds) = writes::parse_progress(tail)?;
             Ok(Command::Progress { eid, seconds })
@@ -28,9 +34,15 @@ pub fn execute<T: Transport>(
     format: Format,
     now: &str,
 ) -> (String, u8) {
-    let outcome = match command {
-        Command::Queue { action, eid } => writes::queue(transport, action, eid),
-        Command::Progress { eid, seconds } => writes::progress(transport, eid, seconds, now),
+    let (outcome, unknown_help) = match command {
+        Command::Queue { action, eid } => (
+            writes::queue(transport, action, eid),
+            "The update outcome may be unknown. Run xyz-axi queue list; a missing episode in a truncated or incomplete list does not prove it is absent. Before retrying, check the queue in the official app using the same account.",
+        ),
+        Command::Progress { eid, seconds } => (
+            writes::progress(transport, eid, seconds, now),
+            "Check the episode's playback position in the official app before retrying; the update outcome may be unknown",
+        ),
     };
     match outcome {
         Ok(value) => (render(&value, format), 0),
@@ -48,7 +60,7 @@ pub fn execute<T: Transport>(
                     "Check account access in the official app and run xyz-axi auth status"
                 }
                 "PLAYLIST_CONFLICT" => "Run xyz-axi queue list to inspect the current queue",
-                _ => "Inspect the current account state; the update outcome may be unknown",
+                _ => unknown_help,
             },
             format,
             code,
@@ -59,14 +71,28 @@ pub fn execute<T: Transport>(
 
 pub fn help(group: &str, subcommand: &str) -> serde_json::Value {
     match (group, subcommand) {
-        ("queue", "add") => {
-            json!({"usage":"xyz-axi queue add <eid> [--format toon|json]", "description":"Add an episode to the playback queue"})
-        }
-        ("queue", "remove") => {
-            json!({"usage":"xyz-axi queue remove <eid> [--format toon|json]", "description":"Remove an episode from the playback queue"})
-        }
-        _ => {
-            json!({"usage":"xyz-axi progress set <eid> --seconds <N> [--format toon|json]", "description":"Set the playback position in seconds"})
-        }
+        ("queue", action @ ("add" | "remove")) => json!({
+            "usage": format!("xyz-axi queue {action} <eid> [--format toon|json]"),
+            "description": if action == "add" { "Add an episode to the playback queue" } else { "Remove an episode from the playback queue" },
+            "arguments": {"eid": "Required episode ID; replace EPISODE.ID in the examples"},
+            "options": {"--format": "toon (default) or json"},
+            "examples": [
+                format!("xyz-axi queue {action} EPISODE.ID"),
+                format!("xyz-axi queue {action} EPISODE.ID --format json"),
+            ],
+        }),
+        _ => json!({
+            "usage": "xyz-axi progress set <eid> --seconds <N> [--format toon|json]",
+            "description": "Set the playback position in seconds",
+            "arguments": {"eid": "Required episode ID; replace EPISODE.ID in the examples"},
+            "options": {
+                "--seconds": "Required whole number from 0 to 9223372036854775807",
+                "--format": "toon (default) or json",
+            },
+            "examples": [
+                "xyz-axi progress set EPISODE.ID --seconds 120",
+                "xyz-axi progress set EPISODE.ID --seconds 0 --format json",
+            ],
+        }),
     }
 }

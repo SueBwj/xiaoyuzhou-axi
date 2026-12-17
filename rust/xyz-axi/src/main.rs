@@ -245,21 +245,13 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
             return (render(&write_cli::help(group, command), format), 0);
         }
         let help = match (group, command) {
-            ("queue", "add") => "Use xyz-axi queue add <eid>",
-            ("queue", "remove") => "Use xyz-axi queue remove <eid>",
-            _ => "Use xyz-axi progress set <eid> --seconds <N>",
+            ("queue", "add") => "Run xyz-axi queue add --help",
+            ("queue", "remove") => "Run xyz-axi queue remove --help",
+            _ => "Run xyz-axi progress set --help",
         };
         let command = match write_cli::parse(&remaining) {
             Ok(command) => command,
-            Err(_) => {
-                return error(
-                    "Invalid update arguments".into(),
-                    help,
-                    format,
-                    "VALIDATION_ERROR",
-                    2,
-                );
-            }
+            Err(message) => return error(message.into(), help, format, "VALIDATION_ERROR", 2),
         };
         let client = match services.open_client() {
             Ok(client) => client,
@@ -1559,6 +1551,130 @@ mod cli_tests {
     }
 
     #[test]
+    fn approved_write_validation_reports_the_problem_without_echoing_values() {
+        let mut auth = MemoryAuth {
+            active: false,
+            client_calls: 0,
+            callback_calls: 0,
+        };
+        let eid = "64db2d493fa4090b744c313c";
+        let cases: &[(&[&str], &str)] = &[
+            (&["queue", "add"], "Missing required <eid>"),
+            (
+                &["queue", "remove", eid, "--access-token=private-value"],
+                "Unsupported flag for queue updates",
+            ),
+            (&["queue", "add", "private/value"], "Invalid <eid>"),
+            (
+                &["progress", "set", "--seconds", "0"],
+                "Missing required <eid>",
+            ),
+            (&["progress", "set", eid], "Missing required --seconds"),
+            (
+                &["progress", "set", eid, "--seconds"],
+                "Missing value for --seconds",
+            ),
+            (
+                &["progress", "set", eid, "--seconds", "9223372036854775808"],
+                "--seconds must be a whole number from 0 to 9223372036854775807",
+            ),
+            (
+                &["progress", "set", eid, "--seconds", "private-value"],
+                "--seconds must be a whole number",
+            ),
+            (
+                &["progress", "set", eid, "--seconds", "120", "--seconds", "0"],
+                "--seconds may be specified only once",
+            ),
+            (
+                &["progress", "set", eid, "--access-token=private-value"],
+                "Unsupported flag for progress set",
+            ),
+        ];
+        for (command, expected) in cases {
+            let mut input = args(command);
+            input.extend(args(&["--format", "json"]));
+            let (output, code) = run(&input, false, &mut auth);
+            let value: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(code, 2, "{output}");
+            assert_eq!(value["code"], "VALIDATION_ERROR");
+            assert!(
+                value["error"].as_str().unwrap().starts_with(expected),
+                "{output}"
+            );
+            assert_eq!(
+                value["help"],
+                format!("Run xyz-axi {} {} --help", command[0], command[1])
+            );
+            assert!(!output.contains("private"), "{output}");
+            assert!(!output.contains("9223372036854775808"), "{output}");
+        }
+        assert_eq!(auth.client_calls, 0);
+        assert_eq!(auth.callback_calls, 0);
+    }
+
+    #[test]
+    fn approved_write_help_shows_usable_examples_without_account_access() {
+        let mut auth = MemoryAuth {
+            active: false,
+            client_calls: 0,
+            callback_calls: 0,
+        };
+        for (group, action) in [("queue", "add"), ("queue", "remove"), ("progress", "set")] {
+            let (output, code) = run(
+                &args(&[group, action, "--help", "--format", "json"]),
+                false,
+                &mut auth,
+            );
+            let help: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(code, 0);
+            assert!(
+                help["arguments"]["eid"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Required")
+            );
+            assert_eq!(help["options"]["--format"], "toon (default) or json");
+            if group == "progress" {
+                assert!(
+                    help["options"]["--seconds"]
+                        .as_str()
+                        .unwrap()
+                        .contains("0 to 9223372036854775807")
+                );
+            }
+            let examples = help["examples"].as_array().expect("write examples");
+            assert_eq!(examples.len(), 2);
+            for example in examples {
+                let mut parts = example.as_str().unwrap().split_ascii_whitespace();
+                assert_eq!(parts.next(), Some("xyz-axi"));
+                let mut input: Vec<_> = parts.map(str::to_owned).collect();
+                assert_eq!(input[..2], [group, action]);
+                let before = auth.client_calls;
+                let (output, code) = run(&input, false, &mut auth);
+                assert_eq!(code, 2, "{output}");
+                assert!(output.contains("Invalid <eid>"), "{output}");
+                assert_eq!(auth.client_calls, before);
+
+                let eid = input
+                    .iter_mut()
+                    .find(|arg| arg.as_str() == "EPISODE.ID")
+                    .unwrap();
+                *eid = "episode123".into();
+                let (output, code) = run(&input, false, &mut auth);
+                assert_eq!(code, 1, "{output}");
+                assert!(output.contains("NOT_LOGGED_IN"), "{output}");
+                assert_eq!(auth.client_calls, before + 1);
+            }
+        }
+        assert_eq!(
+            auth.client_calls, 6,
+            "only the example commands may open a client"
+        );
+        assert_eq!(auth.callback_calls, 0);
+    }
+
+    #[test]
     fn approved_write_dispatch_uses_shared_account_transport() {
         use std::sync::{Arc, Mutex};
         #[derive(Clone)]
@@ -2035,6 +2151,26 @@ mod cli_tests {
                     assert!(output.contains("CHALLENGE_REQUIRED"), "{output}");
                 } else if mode == "service-failure" {
                     assert!(output.contains("REQUEST_FAILED"), "{output}");
+                }
+                if mode == "timeout" {
+                    let result: Value = serde_json::from_str(&output).unwrap();
+                    let help = result["help"].as_str().unwrap();
+                    if progress {
+                        assert!(
+                            help.contains("playback position in the official app before retrying")
+                        );
+                    } else {
+                        assert!(help.contains("xyz-axi queue list"));
+                        assert!(help.contains("a missing episode in a truncated or incomplete list does not prove it is absent"));
+                        assert!(help.contains("official app using the same account"));
+                    }
+                    assert!(help.contains("outcome may be unknown"));
+                    assert!(result.get("status").is_none());
+                    let action = if progress { "progress" } else { "queue" };
+                    println!(
+                        "{action} timeout: exit={code}, requests={:?}, output={result}",
+                        *calls.lock().unwrap()
+                    );
                 }
                 let expected = if mode == "readback" {
                     vec!["pull", "add", "pull"]

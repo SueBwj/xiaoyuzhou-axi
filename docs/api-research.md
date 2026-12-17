@@ -25,3 +25,9 @@ This stage implements Xiaoyuzhou QR login (`auth login`), sanitized profile veri
   - `POST https://api.xiaoyuzhoufm.com/v1/comment/list-primary` (read-only primary comment pagination)
   - `POST https://api.xiaoyuzhoufm.com/v1/episode-transcript/get` (signed transcript URL lookup, downloaded with an independent uncredentialed HTTPS client capped at 10 MiB with proxies, cookies, and redirects disabled)
 - Local transcript view, search, and export (`--input`) and local history list/recent/summary accept explicit local files only; no API is involved.
+
+## Progress read limitations
+
+The [pinned `ultrazg/xyz` read example](https://github.com/ultrazg/xyz/blob/22cfe7848a98b393a5f9f62c5e9a4eea2592eb1b/doc/docs/episodePlayProgress.md) shows a progress value, episode and podcast IDs, and the last play time. The example documents neither freshness after an update nor what a missing row means. A list row suitable for display is not proof of the current value for a write decision. There is also no known conditional update contract to close a read/write race.
+
+`progress set` retains its existing request path: it does not pre-read the saved position or skip a repeat update. The response is not a read-back confirmation. If the update outcome is unknown, check the episode's playback position in the official app before retrying.
