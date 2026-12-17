@@ -63,11 +63,11 @@ With Node.js 22 or later, run:
 npx skills add SueBwj/xiaoyuzhou-axi --skill xiaoyuzhou
 ```
 
-Installation copies the Skill and launcher without running them. The launcher downloads the [pinned release](https://github.com/SueBwj/xiaoyuzhou-axi/releases/tag/v1.0.0) on first use, verifies its SHA-256 checksum and caches it for offline reuse. It supports Apple Silicon macOS, x64 Linux and x64 Windows. The published 1.0.0 binary predates session integration and the 1.0.1 help and output changes. Use the source build above for those features.
+Installation copies the Skill and launcher without running them. The launcher downloads the [pinned release](https://github.com/SueBwj/xiaoyuzhou-axi/releases/tag/v1.0.1) on first use, verifies its SHA-256 checksum and caches it for offline reuse. It supports Apple Silicon macOS, x64 Linux and x64 Windows. The Skill runs on demand. Installing it does not register session hooks.
 
 If the Skill cannot start the binary, the launcher writes one `code`, `error`, and `help` record to stdout in TOON (or JSON with `--format json`) and exits 1, even if the stdout pipe has no reader. A missing value, invalid value, or repeat of `--format` uses TOON and exits 2, or exits 0 if the stdout pipe has no reader, matching the binary. Download notices are on stderr. After the binary starts, its output and exit status pass through unchanged.
 
-If the launcher reports `CACHE_INTEGRITY_FAILED`, remove only `xiaoyuzhou-axi/v1.0.0` under the launcher cache and rerun with a network connection. The cache base is `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, and `%LOCALAPPDATA%` or `~/AppData/Local` on Windows. Overrides must be absolute paths.
+If the launcher reports `CACHE_INTEGRITY_FAILED`, remove only `xiaoyuzhou-axi/v1.0.1` under the launcher cache and rerun with a network connection. The cache base is `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, and `%LOCALAPPDATA%` or `~/AppData/Local` on Windows. Overrides must be absolute paths.
 
 For account features, run `node "<skill-dir>/scripts/run.mjs" auth login` with the installed Skill directory in your interactive terminal and complete the QR scan.
 

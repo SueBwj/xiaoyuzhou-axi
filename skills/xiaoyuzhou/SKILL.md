@@ -8,6 +8,7 @@ Explore Xiaoyuzhou podcasts, read comments and transcripts, review listening his
 Run commands with Node.js 22 or later. Replace `<skill-dir>` with this Skill's absolute directory and quote paths containing spaces. First use downloads and verifies a pinned GitHub release. Later calls use the verified cache.
 
 - Start with `node <skill-dir>/scripts/run.mjs --help` or `node <skill-dir>/scripts/run.mjs --version`. Run `node <skill-dir>/scripts/run.mjs` for an account summary only when appropriate.
+- Keep session hooks offline unless the user explicitly requests live summaries. Explain that login status, queue count and listening seconds may reach the model provider before enabling them. See `node <skill-dir>/scripts/run.mjs setup hooks --help`.
 - For authentication, see `node <skill-dir>/scripts/run.mjs auth login --help`. The user scans a QR code in their own interactive terminal. Never put credentials, phone numbers, codes or tokens in arguments or environment variables.
 - Discover episodes with `node <skill-dir>/scripts/run.mjs inbox list` or `node <skill-dir>/scripts/run.mjs recommendations list --kind hot`. Read details with `node <skill-dir>/scripts/run.mjs episode view <eid>` or `node <skill-dir>/scripts/run.mjs episode comments <eid>`.
 - Use `node <skill-dir>/scripts/run.mjs history list`, `node <skill-dir>/scripts/run.mjs stats` or `node <skill-dir>/scripts/run.mjs queue list` for account reads. Use `node <skill-dir>/scripts/run.mjs history list --input <file>` for a local export.

@@ -16,6 +16,7 @@ GUIDANCE = """
 Run commands with Node.js 22 or later. Replace `<skill-dir>` with this Skill's absolute directory and quote paths containing spaces. First use downloads and verifies a pinned GitHub release. Later calls use the verified cache.
 
 - Start with `xyz-axi --help` or `xyz-axi --version`. Run `xyz-axi` for an account summary only when appropriate.
+- Keep session hooks offline unless the user explicitly requests live summaries. Explain that login status, queue count and listening seconds may reach the model provider before enabling them. See `xyz-axi setup hooks --help`.
 - For authentication, see `xyz-axi auth login --help`. The user scans a QR code in their own interactive terminal. Never put credentials, phone numbers, codes or tokens in arguments or environment variables.
 - Discover episodes with `xyz-axi inbox list` or `xyz-axi recommendations list --kind hot`. Read details with `xyz-axi episode view <eid>` or `xyz-axi episode comments <eid>`.
 - Use `xyz-axi history list`, `xyz-axi stats` or `xyz-axi queue list` for account reads. Use `xyz-axi history list --input <file>` for a local export.

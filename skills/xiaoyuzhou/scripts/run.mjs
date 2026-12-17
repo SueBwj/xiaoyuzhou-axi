@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const tag = 'v1.0.0';
+export const tag = 'v1.0.1';
 const release = `https://github.com/SueBwj/xiaoyuzhou-axi/releases/download/${tag}`;
 const maxBinaryBytes = 64 * 1024 * 1024;
 
