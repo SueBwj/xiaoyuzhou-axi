@@ -2,6 +2,7 @@ mod account;
 mod account_reads;
 #[cfg(test)]
 mod account_reads_tests;
+mod ambient;
 mod auth;
 mod coordination;
 #[cfg(test)]
@@ -232,8 +233,8 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
         return (
             render(
                 &json!({
-                    "usage": "xyz-axi context [--format toon|json]",
-                    "description": "Preview offline session context without reading account data",
+                    "usage": "xyz-axi context [--mode offline|summary] [--format toon|json]",
+                    "description": "Preview offline guidance (default) or request a read-only account summary once",
                     "examples": ["xyz-axi context", "xyz-axi context --format json"]
                 }),
                 format,
@@ -241,37 +242,46 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
             0,
         );
     }
-    if remaining == ["context"]
+    if remaining.first() == Some(&"context")
         || remaining.contains(&"--xyz-axi-ambient-context")
         || remaining.contains(&"--xyz-axi-managed-hook")
     {
-        return if remaining == ["context"]
-            || remaining == ["--xyz-axi-ambient-context"]
-            || remaining == ["--xyz-axi-ambient-context", "--xyz-axi-managed-hook"]
-        {
-            // Session hosts consume stdout as context. Never open the account,
-            // read project data or reflect untrusted session input here.
-            (
-                render(
-                    &json!({
-                        "tool": concat!("xyz-axi ", env!("CARGO_PKG_VERSION")),
-                        "description": DESCRIPTION.trim(),
-                        "help": ["xyz-axi --help", "xyz-axi transcript --help"],
-                        "writes": "Change the queue or progress only on explicit request"
-                    }),
+        let scope = match remaining.as_slice() {
+            ["context"]
+            | ["context", "--mode", "offline"]
+            | ["--xyz-axi-ambient-context"]
+            | ["--xyz-axi-ambient-context", "--xyz-axi-managed-hook"] => None,
+            ["context", "--mode", "summary"] => Some(ambient::Source::Preview),
+            [
+                "--xyz-axi-ambient-context",
+                "--xyz-axi-managed-hook",
+                "--summary-user",
+            ] => Some(ambient::Source::User),
+            [
+                "--xyz-axi-ambient-context",
+                "--xyz-axi-managed-hook",
+                "--summary-project",
+            ] => Some(ambient::Source::Project),
+            _ => {
+                return error(
+                    "Invalid session integration arguments".into(),
+                    "Use xyz-axi context [--mode offline|summary]",
                     format,
-                ),
-                0,
-            )
-        } else {
-            error(
-                "Invalid session integration arguments".into(),
-                "Run the session integration through its configured host",
-                format,
-                "VALIDATION_ERROR",
-                2,
-            )
+                    "VALIDATION_ERROR",
+                    2,
+                );
+            }
         };
+        let mut value = json!({
+            "tool": concat!("xyz-axi ", env!("CARGO_PKG_VERSION")),
+            "description": DESCRIPTION.trim(),
+            "help": ["xyz-axi --help", "xyz-axi transcript --help"],
+            "writes": "Change the queue or progress only on explicit request"
+        });
+        if let Some(source) = scope {
+            value["summary"] = ambient::read(source);
+        }
+        return (render(&value, format), 0);
     }
     if matches!(
         remaining.as_slice(),
@@ -491,7 +501,7 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
     }
     let value = match remaining.as_slice() {
         ["setup", "--help" | "-h"] => json!({
-            "usage":"xyz-axi setup hooks [install|status|uninstall] [--scope user|project]",
+            "usage":"xyz-axi setup hooks [install|status|uninstall] [--scope user|project] [--mode offline|summary]",
             "description":"Manage optional session integrations",
             "examples":["xyz-axi setup hooks --help","xyz-axi setup hooks status"]
         }),
@@ -499,7 +509,7 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
             "description": DESCRIPTION.trim(),
             "usage": "xyz-axi <auth|history|stats|queue|progress|inbox|recommendations|episode|transcript|context|setup> [options]",
             "help": "Use --help or -h with any command. Use --format toon (default) or json, and --version, -v or -V for the version.",
-            "setup": "xyz-axi setup hooks [install|status|uninstall] [--scope user|project]",
+            "setup": "xyz-axi setup hooks [install|status|uninstall] [--scope user|project] [--mode offline|summary]",
             "examples": ["xyz-axi episode view episode123", "xyz-axi setup hooks status --format json"]
         }),
         ["auth", "--help"] | ["auth", "-h"] => json!({
@@ -2434,6 +2444,9 @@ mod cli_tests {
                                 _ => json!({"data":{"totalPlayedSeconds":0,"subscriptionCount":3}}),
                             }
                         }
+                        network::Operation::PlaylistPull if total_case == 7 => {
+                            json!({"data":{"list":["private-episode"],"sha":"rev-1"},"loadMoreKey":"secret"})
+                        }
                         network::Operation::PlaylistPull => {
                             json!({"data":{"list":[],"sha":"rev-1"}})
                         }
@@ -2489,6 +2502,25 @@ mod cli_tests {
             fail_profile: false,
             total_case: 0,
         };
+        for (case, queue, seconds) in [
+            (0, json!(0), json!(0)),
+            (7, Value::Null, json!(0)),
+            (5, json!(0), Value::Null),
+        ] {
+            auth.total_case = case;
+            assert_eq!(
+                ambient::summary(auth.open_client()).unwrap(),
+                json!({"authenticated":true,"queue_count":queue,"total_played_seconds":seconds})
+            );
+            let mut seen = std::mem::take(&mut *calls.lock().unwrap());
+            seen.sort();
+            assert_eq!(seen, ["PlaylistPull", "ProfileGet", "UserStatsGet"]);
+        }
+        auth.total_case = 3;
+        assert!(ambient::summary(auth.open_client()).is_none());
+        assert!(!calls.lock().unwrap().iter().any(|op| op == "RefreshToken"));
+        calls.lock().unwrap().clear();
+        auth.total_case = 0;
         let (home_output, home_status) = home_with_read_only(Format::Json, &mut auth, true);
         assert_eq!(home_status, 0, "{home_output}");
         let home_value: Value = serde_json::from_str(&home_output).unwrap();

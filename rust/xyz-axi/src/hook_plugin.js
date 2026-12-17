@@ -2,13 +2,20 @@
 import { spawn } from "node:child_process";
 const command = __XYZ_AXI_EXECUTABLE__;
 
-function ambient(directory) {
+const scope = __XYZ_AXI_SCOPE__;
+function ambient(directory, id) {
   return new Promise((resolve) => {
     let output = "";
     let settled = false;
-    const child = spawn(command, ["--xyz-axi-ambient-context"], {
-      cwd: directory, shell: false, stdio: ["ignore", "pipe", "ignore"]
+    const args = ["--xyz-axi-ambient-context"];
+    if (scope) args.push("--xyz-axi-managed-hook", "--summary-" + scope);
+    const child = spawn(command, args, {
+      cwd: directory, shell: false, stdio: [scope ? "pipe" : "ignore", "pipe", "ignore"]
     });
+    if (scope) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id: id }));
+    }
     const finish = (value) => {
       if (settled) return;
       settled = true;
@@ -30,7 +37,7 @@ function contextFor(directory) {
   const cache = new Map();
   return async (id) => {
     const key = id ?? "global";
-    if (!cache.has(key)) cache.set(key, ambient(directory));
+    if (!cache.has(key)) cache.set(key, ambient(directory, id));
     return await cache.get(key);
   };
 }

@@ -5,20 +5,7 @@ pub struct NativeStore;
 
 impl crate::coordination::CredentialStore for NativeStore {
     fn load(&self) -> Result<Option<(u64, Vec<u8>)>, ()> {
-        let Some(bytes) = native::load()? else {
-            return Ok(None);
-        };
-        let mut object: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
-        let generation = object
-            .get("generation")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or(())?;
-        let credentials = object
-            .as_object_mut()
-            .and_then(|o| o.remove("credentials"))
-            .ok_or(())?;
-        let bytes = serde_json::to_vec(&credentials).map_err(|_| ())?;
-        Ok(Some((generation, bytes)))
+        decode(native::load()?)
     }
 
     fn save(&self, generation: u64, secret: &[u8]) -> Result<(), ()> {
@@ -172,5 +159,66 @@ mod native {
     }
     pub fn save(secret: &[u8]) -> Result<(), ()> {
         entry()?.set_secret(secret).map_err(|_| ())
+    }
+}
+
+fn decode(input: Option<Vec<u8>>) -> Result<Option<(u64, Vec<u8>)>, ()> {
+    let Some(bytes) = input else {
+        return Ok(None);
+    };
+    let mut object: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    let generation = object
+        .get("generation")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or(())?;
+    let credentials = object
+        .as_object_mut()
+        .and_then(|o| o.remove("credentials"))
+        .ok_or(())?;
+    let bytes = serde_json::to_vec(&credentials).map_err(|_| ())?;
+    Ok(Some((generation, bytes)))
+}
+
+// Only used in short-lived summary processes. Never request an unlock or
+// fall back to an interactive credential lookup.
+pub struct SummaryStore;
+
+impl crate::coordination::CredentialStore for SummaryStore {
+    fn load(&self) -> Result<Option<(u64, Vec<u8>)>, ()> {
+        #[cfg(target_os = "macos")]
+        {
+            // This setting applies to the current process, not other clients.
+            if unsafe { security_framework_sys::keychain::SecKeychainSetUserInteractionAllowed(0) }
+                != 0
+            {
+                return Err(());
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let bytes = native::load()?;
+        #[cfg(target_os = "linux")]
+        let bytes = {
+            use secret_service::{EncryptionType, blocking::SecretService};
+            let service = SecretService::connect(EncryptionType::Dh).map_err(|_| ())?;
+            let entries = service
+                .search_items(std::collections::HashMap::from([
+                    ("service", SERVICE),
+                    ("username", ACCOUNT),
+                    ("target", "default"),
+                ]))
+                .map_err(|_| ())?;
+            match (entries.locked.is_empty(), entries.unlocked.as_slice()) {
+                (true, []) => None,
+                (true, [item]) => Some(item.get_secret().map_err(|_| ())?),
+                _ => return Err(()),
+            }
+        };
+        decode(bytes)
+    }
+    fn save(&self, _: u64, _: &[u8]) -> Result<(), ()> {
+        Err(())
+    }
+    fn delete(&self) -> Result<bool, ()> {
+        Err(())
     }
 }

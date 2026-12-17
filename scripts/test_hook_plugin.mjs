@@ -10,16 +10,21 @@ const calls = [];
 const fakeSpawn = (command, args, options) => {
   calls.push({ command, args, options });
   const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  calls.at(-1).stdin = child.stdin;
   child.stdout = new PassThrough();
   child.kill = () => {};
   process.nextTick(() => { child.stdout.end('synthetic home context\n'); child.emit('close', 0); });
   return child;
 };
 const context = vm.createContext({ setTimeout, clearTimeout, Map, Promise });
-const module = new vm.SourceTextModule(source, { context });
-await module.link(() => new vm.SyntheticModule(['spawn'], function () { this.setExport('spawn', fakeSpawn); }, { context }));
-await module.evaluate();
-const plugin = module.namespace.default;
+async function load(scope) {
+  const module = new vm.SourceTextModule(source.replace('__XYZ_AXI_SCOPE__', JSON.stringify(scope)), { context });
+  await module.link(() => new vm.SyntheticModule(['spawn'], function () { this.setExport('spawn', fakeSpawn); }, { context }));
+  await module.evaluate();
+  return module.namespace.default;
+}
+const plugin = await load(null);
 let hook;
 await plugin.setup({ location: { directory: '/scratch-project' }, session: { hook: async (name, fn) => { assert.equal(name, 'context'); hook = fn; } } });
 const event = { sessionID: 'session-one', system: [] };
@@ -35,4 +40,13 @@ const output = { system: [] };
 await server['experimental.chat.system.transform']({ sessionID: 'session-two' }, output);
 assert.equal(output.system[0], 'synthetic home context');
 assert.equal(calls.length, 2);
+const live = await (await load('project')).server({ directory: '/scratch-project' });
+for (let i = 0; i < 2; i++) {
+  await live['experimental.chat.system.transform']({ sessionID: 'session-three' }, { system: [] });
+}
+assert.equal(calls.length, 3);
+assert.deepEqual(Array.from(calls[2].args), ['--xyz-axi-ambient-context', '--xyz-axi-managed-hook', '--summary-project']);
+assert.deepEqual(JSON.parse(calls[2].stdin.read().toString()), {
+  hook_event_name: 'SessionStart', source: 'startup', session_id: 'session-three',
+});
 console.log('OpenCode session context delivered once per session');

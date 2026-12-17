@@ -67,7 +67,7 @@ fn write_value(path: &Path, value: Option<&str>) -> Result<(), &'static str> {
     }
 }
 
-fn read(path: &Path) -> Result<Option<String>, &'static str> {
+pub(super) fn read(path: &Path) -> Result<Option<String>, &'static str> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -110,15 +110,28 @@ fn replace(path: &Path, content: &str) -> Result<(), &'static str> {
     result
 }
 
+#[cfg(test)]
 pub fn execute(
     action: Action,
     paths: &[std::path::PathBuf; 4],
     executable: &str,
 ) -> Result<Value, HookFailure> {
+    execute_mode(action, paths, executable, None, None)
+}
+
+type ConsentEdit = (std::path::PathBuf, Option<String>, Option<String>);
+
+pub fn execute_mode(
+    action: Action,
+    paths: &[std::path::PathBuf; 4],
+    executable: &str,
+    scope: Option<&str>,
+    consent: Option<ConsentEdit>,
+) -> Result<Value, HookFailure> {
     let command = if matches!(action, Action::Uninstall) {
         String::new()
     } else {
-        hooks::shell_command(executable)?
+        hooks::command(executable, scope)?
     };
     let mut edits: Vec<Edit> = Vec::new();
     let mut states = Vec::new();
@@ -171,7 +184,7 @@ pub fn execute(
     let desired = if matches!(action, Action::Uninstall) {
         String::new()
     } else {
-        hooks::plugin(executable)?
+        hooks::plugin(executable, scope)?
     };
     // The embedded template may be checked out with CRLF on Windows.
     if existing.as_ref().is_some_and(|value| {
@@ -197,6 +210,14 @@ pub fn execute(
             host: "OpenCode",
         }),
         _ => {}
+    }
+    if let Some((path, before, after)) = consent {
+        edits.push(Edit {
+            path,
+            before,
+            after,
+            host: "Summary consent",
+        });
     }
     // Do not write files that status and uninstall would later refuse to read.
     if edits.iter().any(|edit| {

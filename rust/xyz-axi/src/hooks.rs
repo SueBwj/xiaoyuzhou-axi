@@ -1,8 +1,12 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const AMBIENT_FLAG: &str = "--xyz-axi-ambient-context --xyz-axi-managed-hook";
+
+const USER_FLAG: &str = "--xyz-axi-ambient-context --xyz-axi-managed-hook --summary-user";
+const PROJECT_FLAG: &str = "--xyz-axi-ambient-context --xyz-axi-managed-hook --summary-project";
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -57,11 +61,13 @@ fn managed_hook(hook: &Value) -> bool {
     let Ok(executable) = String::from_utf8(bytes) else {
         return false;
     };
-    match interpreter {
-        Some(interpreter) => windows_command(&executable, interpreter),
-        None => shell_command_for(&executable, false),
-    }
-    .is_ok_and(|expected| expected == command)
+    [AMBIENT_FLAG, USER_FLAG, PROJECT_FLAG].iter().any(|flag| {
+        match interpreter {
+            Some(interpreter) => windows_with_flags(&executable, interpreter, flag),
+            None => shell_with_flags(&executable, false, flag),
+        }
+        .is_ok_and(|expected| expected == command)
+    })
 }
 
 pub fn edit_json(
@@ -216,7 +222,16 @@ fn system_powershell() -> Result<String, &'static str> {
     Ok(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_owned())
 }
 
+#[cfg(test)]
 fn windows_command(executable: &str, interpreter: &str) -> Result<String, &'static str> {
+    windows_with_flags(executable, interpreter, AMBIENT_FLAG)
+}
+
+fn windows_with_flags(
+    executable: &str,
+    interpreter: &str,
+    flags: &str,
+) -> Result<String, &'static str> {
     let interpreter = interpreter.replace('\\', "/");
     if !interpreter.as_bytes().get(1..3).is_some_and(|s| s == b":/")
         || !interpreter
@@ -228,7 +243,7 @@ fn windows_command(executable: &str, interpreter: &str) -> Result<String, &'stat
     }
     let marker = STANDARD.encode(executable.as_bytes());
     let script = format!(
-        "# xyz-axi-managed:{marker}\n& ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{marker}'))) {AMBIENT_FLAG}"
+        "# xyz-axi-managed:{marker}\n& ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{marker}'))) {flags}"
     );
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     Ok(format!(
@@ -237,28 +252,47 @@ fn windows_command(executable: &str, interpreter: &str) -> Result<String, &'stat
     ))
 }
 
+#[cfg(test)]
 fn shell_command_for(executable: &str, windows: bool) -> Result<String, &'static str> {
+    shell_with_flags(executable, windows, AMBIENT_FLAG)
+}
+
+fn shell_with_flags(executable: &str, windows: bool, flags: &str) -> Result<String, &'static str> {
     if executable.is_empty() || executable.contains(['\n', '\r', '\0']) {
         return Err("EXECUTABLE_UNAVAILABLE");
     }
     let marker = STANDARD.encode(executable.as_bytes());
     if windows {
-        windows_command(executable, &system_powershell()?)
+        windows_with_flags(executable, &system_powershell()?, flags)
     } else {
         let quoted = format!("'{}'", executable.replace('\'', "'\\''"));
         Ok(format!(
-            "if [ \"$(command -v xyz-axi)\" -ef {quoted} ]; then xyz-axi {AMBIENT_FLAG}; else {quoted} {AMBIENT_FLAG}; fi # xyz-axi-managed:{marker}"
+            "if [ \"$(command -v xyz-axi)\" -ef {quoted} ]; then xyz-axi {flags}; else {quoted} {flags}; fi # xyz-axi-managed:{marker}"
         ))
     }
 }
 
+#[cfg(test)]
 pub fn shell_command(executable: &str) -> Result<String, &'static str> {
     shell_command_for(executable, cfg!(windows))
 }
 
-pub fn plugin(executable: &str) -> Result<String, &'static str> {
+pub fn command(executable: &str, scope: Option<&str>) -> Result<String, &'static str> {
+    let flags = match scope {
+        Some("project") => PROJECT_FLAG,
+        Some("user") => USER_FLAG,
+        None => AMBIENT_FLAG,
+        _ => return Err("INVALID_SCOPE"),
+    };
+    shell_with_flags(executable, cfg!(windows), flags)
+}
+
+pub fn plugin(executable: &str, scope: Option<&str>) -> Result<String, &'static str> {
     let encoded = serde_json::to_string(executable).map_err(|_| "INVALID_CONFIG")?;
-    Ok(include_str!("hook_plugin.js").replace("__XYZ_AXI_EXECUTABLE__", &encoded))
+    let scope = serde_json::to_string(&scope).map_err(|_| "INVALID_CONFIG")?;
+    Ok(include_str!("hook_plugin.js")
+        .replace("__XYZ_AXI_SCOPE__", &scope)
+        .replace("__XYZ_AXI_EXECUTABLE__", &encoded))
 }
 
 pub fn config_paths(
@@ -305,7 +339,77 @@ pub fn config_paths(
     ]
 }
 
-fn configure(action: Action, project_scope: bool) -> Result<Value, crate::hook_files::HookFailure> {
+fn private_root(create: bool) -> Result<PathBuf, &'static str> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .ok_or("HOME_UNAVAILABLE")?;
+    let path = PathBuf::from(home).join(".xyz-axi-hooks");
+    if !path.is_absolute() {
+        return Err("INVALID_CONFIG_PATH");
+    }
+    if create {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        if let Err(e) = builder.create(&path)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err("CONFIG_WRITE_FAILED");
+        }
+    }
+    match path.symlink_metadata() {
+        Ok(m) if m.is_dir() && !m.is_symlink() => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+                    return Err("INVALID_CONFIG_PATH");
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if m.file_attributes() & 0x400 != 0 {
+                    return Err("INVALID_CONFIG_PATH");
+                }
+            }
+        }
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => (),
+        _ => return Err("INVALID_CONFIG_PATH"),
+    }
+    Ok(path)
+}
+
+fn ready(value: &Value) -> bool {
+    value["claude_installed"] == true
+        && value["codex_installed"] == true
+        && value["opencode_installed"] == true
+        && value["codex_feature_enabled"] == true
+        && value["path_drift"] == false
+}
+
+pub fn claim_session(project: bool, id: &str) -> bool {
+    let Ok(status) = configure(Action::Status, project, false) else {
+        return false;
+    };
+    if status["mode"] != "summary" || !ready(&status) {
+        return false;
+    }
+    let Ok(root) = private_root(false) else {
+        return false;
+    };
+    // A user and a project hook can fire concurrently for the same startup.
+    let key = format!("seen-{:x}", Sha256::digest(id.as_bytes()));
+    std::fs::File::create_new(root.join(key)).is_ok()
+}
+
+fn configure(
+    action: Action,
+    project_scope: bool,
+    summary: bool,
+) -> Result<Value, crate::hook_files::HookFailure> {
     fn directory(key: &str) -> Option<PathBuf> {
         std::env::var_os(key)
             .filter(|v| !v.is_empty())
@@ -345,7 +449,52 @@ fn configure(action: Action, project_scope: bool) -> Result<Value, crate::hook_f
         let exe = std::env::current_exe().map_err(|_| "EXECUTABLE_UNAVAILABLE")?;
         executable_path(&exe, &std::env::var_os("PATH").unwrap_or_default())?
     };
-    crate::hook_files::execute(action, &paths, &executable)
+    let root = private_root(summary)?;
+    let scope = if project_scope { "project" } else { "user" };
+    let file = if project_scope {
+        let path = project.canonicalize().map_err(|_| "CONFIG_READ_FAILED")?;
+        root.join(format!(
+            "project-{:x}",
+            Sha256::digest(path.as_os_str().as_encoded_bytes())
+        ))
+    } else {
+        root.join("user")
+    };
+    let consent = crate::hook_files::read(&file)?;
+    let enabled = match action {
+        Action::Install => summary,
+        Action::Status => consent.is_some(),
+        Action::Uninstall => false,
+    };
+    let binding = if enabled {
+        let mut hash = Sha256::new();
+        hash.update(
+            serde_json::to_vec(&(scope, &executable, &paths)).map_err(|_| "INVALID_CONFIG_PATH")?,
+        );
+        let mut binary = std::fs::File::open(&executable).map_err(|_| "EXECUTABLE_UNAVAILABLE")?;
+        std::io::copy(&mut binary, &mut hash).map_err(|_| "EXECUTABLE_UNAVAILABLE")?;
+        Some(format!("{:x}", hash.finalize()))
+    } else {
+        None
+    };
+    let mismatch = binding != consent;
+    let edit = if mismatch && !matches!(action, Action::Status) {
+        Some((file, consent, binding))
+    } else {
+        None
+    };
+    let mut value = crate::hook_files::execute_mode(
+        action,
+        &paths,
+        &executable,
+        enabled.then_some(scope),
+        edit,
+    )?;
+    if mismatch && matches!(action, Action::Status) {
+        value["path_drift"] = json!(true);
+    }
+    value["mode"] = json!(if enabled { "summary" } else { "offline" });
+    Ok(value)
 }
 
 pub fn run(args: &[&str], format: crate::Format) -> (String, u8) {
@@ -362,9 +511,14 @@ pub fn run(args: &[&str], format: crate::Format) -> (String, u8) {
         } else {
             format!("setup hooks {name}")
         };
+        let mode = if matches!(action, Action::Install) {
+            " [--mode offline|summary]"
+        } else {
+            ""
+        };
         let description = match action {
             Action::Install => {
-                "Install or repair offline context for Claude Code, Codex and OpenCode. Both scopes enable the shared Codex hooks feature."
+                "Install offline guidance (default) or opt into sharing login status, queue count and listening time with Claude Code, Codex and OpenCode. Both scopes enable the shared Codex hooks feature."
             }
             Action::Status => {
                 "Inspect configuration and detect outdated paths without editing files."
@@ -376,7 +530,7 @@ pub fn run(args: &[&str], format: crate::Format) -> (String, u8) {
         return (
             render(
                 &json!({
-                    "usage":format!("xyz-axi {command} [--scope user|project] [--format toon|json]"),
+                    "usage":format!("xyz-axi {command} [--scope user|project]{mode} [--format toon|json]"),
                     "description":description,"default_scope":"user",
                     "examples":[format!("xyz-axi setup hooks {name}"),format!("xyz-axi setup hooks {name} --scope project")]
                 }),
@@ -385,27 +539,32 @@ pub fn run(args: &[&str], format: crate::Format) -> (String, u8) {
             0,
         );
     }
-    let scope = match tail {
-        [] => "user",
-        ["--scope", scope @ ("user" | "project")] => *scope,
-        _ => {
-            return error(
-                "Invalid hooks arguments".into(),
-                "Use xyz-axi setup hooks [install|status|uninstall] [--scope user|project] [--format toon|json]",
-                format,
-                "VALIDATION_ERROR",
-                2,
-            );
+    let mut scope = None;
+    let mut mode = None;
+    for pair in tail.chunks(2) {
+        match pair {
+            ["--scope", v @ ("user" | "project")] if scope.is_none() => scope = Some(*v),
+            ["--mode", v @ ("offline" | "summary")]
+                if matches!(action, Action::Install) && mode.is_none() =>
+            {
+                mode = Some(*v)
+            }
+            _ => {
+                return error(
+                    "Invalid hooks arguments".into(),
+                    "Use xyz-axi setup hooks --help",
+                    format,
+                    "VALIDATION_ERROR",
+                    2,
+                );
+            }
         }
-    };
-    match configure(action, scope == "project") {
+    }
+    let scope = scope.unwrap_or("user");
+    match configure(action, scope == "project", mode == Some("summary")) {
         Ok(mut value) => {
             value["scope"] = json!(scope);
-            let ready = value["claude_installed"] == true
-                && value["codex_installed"] == true
-                && value["opencode_installed"] == true
-                && value["codex_feature_enabled"] == true
-                && value["path_drift"] == false;
+            let ready = ready(&value);
             value["session_context_available"] = json!(ready);
             if ready {
                 value["help"] = json!([
@@ -413,7 +572,10 @@ pub fn run(args: &[&str], format: crate::Format) -> (String, u8) {
                     format!("xyz-axi setup hooks uninstall --scope {scope}")
                 ]);
             } else if matches!(action, Action::Status) {
-                value["help"] = json!([format!("xyz-axi setup hooks install --scope {scope}")]);
+                let mode = value["mode"].as_str().unwrap_or("offline");
+                value["help"] = json!([format!(
+                    "xyz-axi setup hooks install --scope {scope} --mode {mode}"
+                )]);
             }
             (render(&value, format), 0)
         }

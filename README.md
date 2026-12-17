@@ -38,6 +38,19 @@ xyz-axi setup hooks
 xyz-axi setup hooks status
 ```
 
+To share a live summary with your agent, preview it first, then choose the scope you trust.
+
+```sh
+xyz-axi context --mode summary                 # one preview, no configuration changes
+xyz-axi setup hooks --mode summary             # user scope, across projects
+xyz-axi setup hooks --mode summary --scope project  # current project only
+xyz-axi setup hooks --mode offline             # revoke user-scope summary access
+```
+
+Summary mode gives the agent login status, queue count and total listening seconds. Those values can reach the agent's model provider. It makes at most one profile lookup for the stats request, one stats request and one queue page read per startup. No token refresh, history or progress queries, playback changes, titles, account identifiers or credentials enter the summary. An incomplete queue or missing duration yields `null`. A signed-out session gets a login hint. A locked store, stale installation, failed request or two-second timeout leaves offline guidance and `summary.status: unavailable`.
+
+Setup saves consent separately under `~/.xyz-axi-hooks`, bound to the binary and configuration paths. Copying project settings alone does not enable live reads. The project hook checks the current directory. Claude Code and Codex need a startup event with a session ID. OpenCode supplies its session ID on first context use. An empty marker named with a hash of the session ID prevents duplicate reads. No summary is cached on disk. Use `--mode offline` or uninstall **in the same scope** to revoke consent. Installing without a mode selects offline guidance. After upgrading the executable, explicitly reinstall with `--mode summary` to keep live reads enabled.
+
 Setup installs or repairs Claude Code and Codex SessionStart hooks and an OpenCode plugin. Run it again after moving the binary. An unchanged installation reports `changed: false`. Status reports configuration on disk. It cannot confirm whether a client has loaded or approved it. Remove managed entries with `xyz-axi setup hooks uninstall`.
 
 The default scope is `user`. Add `--scope project` to install, inspect or remove entries under the current directory. Review project changes before sharing them because hooks may contain absolute executable paths. **Both scopes enable the shared Codex user setting `[features].hooks = true`.** Uninstall leaves this switch enabled for other integrations. User configuration honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and `OPENCODE_CONFIG_DIR` (otherwise `XDG_CONFIG_HOME/opencode` or `~/.config/opencode`).

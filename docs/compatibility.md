@@ -6,7 +6,7 @@ Authentication, inbox/recommendations reads, account history, stats, queue, prog
 
 Remote transcript downloads (`transcript view|search|export --eid <eid>`) resolve the signed transcript URL via `POST /v1/episode-transcript/get` and fetch the transcript JSON through an independent, uncredentialed HTTPS client that disables proxies, cookies, caches, credential storage, and redirects, enforces a 10 MiB payload ceiling, and never sends account or device headers.
 
-The 1.0.1 session hooks emit the same brief offline tool information as `xyz-axi context`. Only explicit setup or uninstall requests change integration files.
+The 1.0.1 session hooks default to the brief offline tool information shown by `xyz-axi context`. Explicit `setup hooks --mode summary` adds a noninteractive, read-only startup summary with a two-second deadline. The only permitted API operations are profile lookup, listening stats and one playlist pull. No refresh is attempted. Only explicit setup or uninstall requests change integration files.
 
 Local `auth login --offline`, `history --input <file>`, and `transcript --input <file>` commands operate offline without touching the Keychain or network.
 

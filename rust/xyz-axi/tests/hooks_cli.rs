@@ -226,3 +226,73 @@ fn existing_managed_entries_are_reported_and_removed_without_user_entries() {
         );
     }
 }
+
+#[test]
+fn summary_is_scoped_revocable_and_only_runs_once_at_startup() {
+    use std::io::Write;
+    use std::process::Stdio;
+    for scope in ["project", "user"] {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let setup = |args: &[&str]| {
+            let mut command = vec!["setup", "hooks"];
+            command.extend(args);
+            command.extend(["--scope", scope, "--format", "json"]);
+            let out = run(home.path(), project.path(), &command);
+            assert!(out.status.success(), "{out:?}");
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+        };
+        assert_eq!(setup(&["--mode", "summary"])["mode"], "summary");
+        assert_eq!(setup(&["install", "--mode", "summary"])["changed"], false);
+        assert_eq!(setup(&["status"])["session_context_available"], true);
+        let invoke = |cwd: &std::path::Path, source: &str, id: &str| {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_xyz-axi"))
+                .env_clear()
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("LOCALAPPDATA", home.path())
+                .current_dir(cwd)
+                .args([
+                    "--xyz-axi-ambient-context",
+                    "--xyz-axi-managed-hook",
+                    &format!("--summary-{scope}"),
+                    "--format",
+                    "json",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let input = serde_json::json!({"session_id":id,"source":source,"hook_event_name":"SessionStart","transcript_path":"never-read"});
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.to_string().as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success());
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["summary"].clone()
+        };
+        let fallback = serde_json::json!({"status":"unavailable"});
+        let call = |source, id| invoke(project.path(), source, id);
+        assert_eq!(call("resume", "one"), fallback);
+        assert_eq!(call("startup", ""), fallback);
+        if scope == "project" {
+            assert_eq!(invoke(home.path(), "startup", "one"), fallback);
+        }
+        assert_eq!(
+            call("startup", "one"),
+            serde_json::json!({"authenticated":false,"help":["xyz-axi auth login"]})
+        );
+        assert_eq!(call("startup", "one"), fallback);
+        let config = home.path().join(".codex/config.toml");
+        std::fs::write(config, "[features]\nhooks = false\n").unwrap();
+        assert_eq!(call("startup", "two"), fallback);
+        assert_eq!(setup(&["--mode", "offline"])["mode"], "offline");
+        assert_eq!(call("startup", "three"), fallback);
+        setup(&["--mode", "summary"]);
+        setup(&["uninstall"]);
+        assert_eq!(call("startup", "four"), fallback);
+    }
+}

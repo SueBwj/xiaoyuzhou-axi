@@ -11,7 +11,7 @@ fn command(args: &[&str]) -> Option<(usize, &'static [&'static str])> {
         ["history", "list", ..] => (2, &["--limit", "--cursor", "--fields", "--input"]),
         ["history", "recent", ..] => (2, &["--fields", "--input"]),
         ["history", "summary", ..] => (2, &["--max-pages", "--input"]),
-        ["context", ..] => (1, &[]),
+        ["context", ..] => (1, &["--mode"]),
         ["stats", ..] => (1, &["--fields"]),
         ["inbox", "list", ..] => (2, &["--limit", "--cursor", "--fields"]),
         ["recommendations", "list", ..] => (2, &["--kind", "--cursor", "--max-pages", "--fields"]),
@@ -44,8 +44,9 @@ fn command(args: &[&str]) -> Option<(usize, &'static [&'static str])> {
                 "--file-format",
             ],
         ),
-        ["setup", "hooks", "install" | "status" | "uninstall", ..] => (3, &["--scope"]),
-        ["setup", "hooks", ..] => (2, &["--scope"]),
+        ["setup", "hooks", "install", ..] => (3, &["--scope", "--mode"]),
+        ["setup", "hooks", "status" | "uninstall", ..] => (3, &["--scope"]),
+        ["setup", "hooks", ..] => (2, &["--scope", "--mode"]),
         _ => return None,
     })
 }

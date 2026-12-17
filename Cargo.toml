@@ -1,3 +1,8 @@
 [workspace]
 members = ["rust/xyz-axi"]
 resolver = "3"
+
+# The installed hook checks the executable within its two-second budget.
+# Debug artifacts on CI are considerably larger than release binaries.
+[profile.dev.package.sha2]
+opt-level = 3
