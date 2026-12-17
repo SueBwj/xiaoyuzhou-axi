@@ -1,11 +1,11 @@
 use super::*;
-use std::fs;
+use std::{fs, io::Write};
 use windows_sys::Win32::{
     Security::{
         Authorization::SetSecurityInfo, CreateWellKnownSid, GetSecurityDescriptorDacl,
-        GetSecurityDescriptorOwner, PROTECTED_DACL_SECURITY_INFORMATION, WinWorldSid,
+        PROTECTED_DACL_SECURITY_INFORMATION, WinWorldSid,
     },
-    Storage::FileSystem::{WRITE_DAC, WRITE_OWNER},
+    Storage::FileSystem::{CREATE_NEW, CreateDirectoryW, FILE_ATTRIBUTE_NORMAL, WRITE_DAC},
     System::{
         IO::DeviceIoControl, Ioctl::FSCTL_SET_REPARSE_POINT,
         SystemServices::IO_REPARSE_TAG_MOUNT_POINT,
@@ -19,34 +19,47 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Self {
-        let scratch = Self {
-            root: tempfile::tempdir().unwrap(),
+        // CI isolates the native tests on an NTFS volume with a known root owner.
+        // Local runs can supply a fixture root or use the OS temp directory.
+        let base = std::env::var_os("XYZ_AXI_BINDING_TEST_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        Self {
+            root: tempfile::tempdir_in(base).expect("create registry scratch directory"),
             user: User::current().unwrap(),
-        };
-        scratch.set_acl(scratch.root.path(), "");
-        scratch
+        }
+    }
+
+    fn acl(&self, extra_aces: &str) -> String {
+        let sid = self.user.sid_string().unwrap();
+        format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY){extra_aces}")
+    }
+
+    fn with_private_creation_acl<T>(&self, create: impl FnOnce(&SECURITY_ATTRIBUTES) -> T) -> T {
+        // Set the owner on creation; an elevated token can default to Administrators.
+        let sid = self.user.sid_string().unwrap();
+        let security = descriptor(&format!("O:{sid}{}", self.acl(""))).unwrap();
+        create(&SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: security.0,
+            bInheritHandle: 0,
+        })
     }
 
     fn set_acl(&self, path: &Path, extra_aces: &str) {
-        let sid = self.user.sid_string().unwrap();
-        let sddl = format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY){extra_aces}");
-        self.set_descriptor(path, &sddl);
+        self.set_descriptor(path, &self.acl(extra_aces));
     }
 
     fn set_descriptor(&self, path: &Path, sddl: &str) {
         let file = OpenOptions::new()
-            .access_mode(WRITE_DAC | WRITE_OWNER)
+            .access_mode(READ_CONTROL | WRITE_DAC)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
             .unwrap();
         let security = descriptor(sddl).unwrap();
-        let (mut owner, mut dacl) = (null_mut(), null_mut());
+        let mut dacl = null_mut();
         let (mut present, mut defaulted) = (0, 0);
         unsafe {
-            assert_ne!(
-                GetSecurityDescriptorOwner(security.0, &mut owner, &mut defaulted),
-                0
-            );
             assert_ne!(
                 GetSecurityDescriptorDacl(security.0, &mut present, &mut dacl, &mut defaulted),
                 0
@@ -56,10 +69,8 @@ impl Scratch {
                 SetSecurityInfo(
                     file.as_raw_handle(),
                     SE_FILE_OBJECT,
-                    OWNER_SECURITY_INFORMATION
-                        | DACL_SECURITY_INFORMATION
-                        | PROTECTED_DACL_SECURITY_INFORMATION,
-                    owner,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    null_mut(),
                     null_mut(),
                     dacl,
                     null_mut(),
@@ -71,15 +82,37 @@ impl Scratch {
 
     fn directory(&self, name: &str) -> PathBuf {
         let path = self.root.path().join(name);
-        fs::create_dir_all(&path).unwrap();
-        self.set_acl(&path, "");
+        let status = self.with_private_creation_acl(|attributes| unsafe {
+            CreateDirectoryW(wide(path.as_os_str()).as_ptr(), attributes)
+        });
+        assert_ne!(status, 0, "{}", io::Error::last_os_error());
+        let fixture = open_directory(&path).expect("open the new registry fixture");
+        check_entry(&fixture, self.user.sid(), Entry::Registry)
+            .expect("new registry fixture must have the current user's owner SID and a safe ACL");
         path
     }
 
     fn record(&self, registry: &Path, name: &str) -> PathBuf {
         let path = registry.join(name);
-        fs::write(&path, b"{\"version\":1}\n").unwrap();
-        self.set_acl(&path, "");
+        let handle = self.with_private_creation_acl(|attributes| unsafe {
+            CreateFileW(
+                wide(path.as_os_str()).as_ptr(),
+                GENERIC_WRITE,
+                0,
+                attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        });
+        assert_ne!(
+            handle,
+            INVALID_HANDLE_VALUE,
+            "{}",
+            io::Error::last_os_error()
+        );
+        let mut file = unsafe { File::from_raw_handle(handle) };
+        file.write_all(b"{\"version\":1}\n").unwrap();
         path
     }
 }
@@ -109,8 +142,8 @@ fn private_registry_locks_and_reads_on_the_native_filesystem() {
         contender.try_lock(),
         Err(std::fs::TryLockError::WouldBlock)
     ));
-    fs::write(registry.join(name), b"{\"version\":1}\n").unwrap();
-    scratch.set_acl(&registry.join(name), "(A;;GR;;;WD)");
+    let record = scratch.record(&registry, name);
+    scratch.set_acl(&record, "(A;;GR;;;WD)");
     assert_eq!(
         store.read_record(OsStr::new(name)).unwrap().as_deref(),
         Some(b"{\"version\":1}\n".as_slice())
@@ -150,13 +183,7 @@ fn writing_or_replacing_by_untrusted_principals_is_rejected() {
     assert_eq!(fs::read(&lock).unwrap(), b"{\"version\":1}\n");
     drop(store);
 
-    scratch.set_descriptor(
-        &lock,
-        &format!(
-            "O:{}D:NO_ACCESS_CONTROL",
-            scratch.user.sid_string().unwrap()
-        ),
-    );
+    scratch.set_descriptor(&lock, "D:NO_ACCESS_CONTROL");
     let store = Registry::open(&registry).unwrap();
     expect_rejection(store.lock(), "missing or invalid DACL");
 }

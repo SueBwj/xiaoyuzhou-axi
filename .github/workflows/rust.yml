@@ -23,5 +23,10 @@ jobs:
         with:
           node-version: '22'
       - run: node --experimental-vm-modules scripts/test_hook_plugin.mjs
-      - run: cargo test --workspace --locked
+      - if: runner.os != 'Windows'
+        run: cargo test --workspace --locked
+      - name: Run Windows Rust tests with an isolated NTFS fixture
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test_windows.ps1
       - run: cargo build --workspace --locked --release

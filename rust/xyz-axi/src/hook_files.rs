@@ -2,7 +2,7 @@ use crate::hooks::{self, Action};
 use serde_json::{Value, json};
 use std::{fs, io::Write, path::Path};
 
-const MARKER: &str = "// xyz-axi managed ambient plugin\n";
+const MARKER: &str = "// xyz-axi managed ambient plugin";
 const MAX_CONFIG: u64 = 1024 * 1024;
 
 #[derive(Debug)]
@@ -173,10 +173,12 @@ pub fn execute(
     } else {
         hooks::plugin(executable)?
     };
-    if existing
-        .as_ref()
-        .is_some_and(|value| !value.starts_with(MARKER))
-    {
+    // The embedded template may be checked out with CRLF on Windows.
+    if existing.as_ref().is_some_and(|value| {
+        !value
+            .strip_prefix(MARKER)
+            .is_some_and(|rest| rest.starts_with('\n') || rest.starts_with("\r\n"))
+    }) {
         return Err("UNMANAGED_PLUGIN".into());
     }
     states.push(existing.is_some());

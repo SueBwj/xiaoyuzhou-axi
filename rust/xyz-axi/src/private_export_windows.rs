@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FileRenameInfo,
+        FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileDispositionInfo,
         GetVolumeInformationByHandleW, OPEN_EXISTING, READ_CONTROL, SetFileInformationByHandle,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -199,6 +199,13 @@ unsafe extern "system" {
         ea: *const core::ffi::c_void,
         ea_length: u32,
     ) -> i32;
+    fn NtSetInformationFile(
+        handle: HANDLE,
+        io: *mut IoStatusBlock,
+        information: *const core::ffi::c_void,
+        length: u32,
+        information_class: u32,
+    ) -> i32;
 }
 
 fn write_and_publish(
@@ -232,7 +239,21 @@ fn write_and_publish(
                     ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
                     target.len(),
                 );
-                if SetFileInformationByHandle(handle, FileRenameInfo, info.cast(), length) == 0 {
+                // The Win32 FileRenameInfo wrapper does not support a root handle.
+                // Use native FileRenameInformation to publish relative to the opened directory.
+                const FILE_RENAME_INFORMATION_CLASS: u32 = 10;
+                let mut io = IoStatusBlock {
+                    status: 0,
+                    information: 0,
+                };
+                if NtSetInformationFile(
+                    handle,
+                    &mut io,
+                    info.cast(),
+                    length,
+                    FILE_RENAME_INFORMATION_CLASS,
+                ) < 0
+                {
                     return Err("Cannot commit export; destination may already exist");
                 }
                 Ok(())
@@ -263,7 +284,7 @@ pub fn write_new(path: &Path, data: &[u8]) -> Result<(), &'static str> {
     unsafe {
         let parent = CreateFileW(
             parent_wide.as_ptr(),
-            READ_CONTROL,
+            FILE_TRAVERSE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             ptr::null(),
             OPEN_EXISTING,
