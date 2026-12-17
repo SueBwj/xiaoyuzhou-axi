@@ -1584,11 +1584,23 @@ mod cli_tests {
             for example in examples {
                 let mut parts = example.as_str().unwrap().split_ascii_whitespace();
                 assert_eq!(parts.next(), Some("xyz-axi"));
-                let input: Vec<_> = parts.map(str::to_owned).collect();
+                let mut input: Vec<_> = parts.map(str::to_owned).collect();
                 assert_eq!(input[..2], [group, action]);
+                let before = auth.client_calls;
+                let (output, code) = run(&input, false, &mut auth);
+                assert_eq!(code, 2, "{output}");
+                assert!(output.contains("Invalid <eid>"), "{output}");
+                assert_eq!(auth.client_calls, before);
+
+                let eid = input
+                    .iter_mut()
+                    .find(|arg| arg.as_str() == "EPISODE.ID")
+                    .unwrap();
+                *eid = "episode123".into();
                 let (output, code) = run(&input, false, &mut auth);
                 assert_eq!(code, 1, "{output}");
                 assert!(output.contains("NOT_LOGGED_IN"), "{output}");
+                assert_eq!(auth.client_calls, before + 1);
             }
         }
         assert_eq!(
@@ -2076,14 +2088,23 @@ mod cli_tests {
                 } else if mode == "service-failure" {
                     assert!(output.contains("REQUEST_FAILED"), "{output}");
                 }
-                if progress && mode == "timeout" {
+                if mode == "timeout" {
                     let result: Value = serde_json::from_str(&output).unwrap();
                     let help = result["help"].as_str().unwrap();
-                    assert!(help.contains("playback position in the official app before retrying"));
+                    if progress {
+                        assert!(
+                            help.contains("playback position in the official app before retrying")
+                        );
+                    } else {
+                        assert!(help.contains("xyz-axi queue list"));
+                        assert!(help.contains("a missing episode in a truncated or incomplete list does not prove it is absent"));
+                        assert!(help.contains("official app using the same account"));
+                    }
                     assert!(help.contains("outcome may be unknown"));
                     assert!(result.get("status").is_none());
+                    let action = if progress { "progress" } else { "queue" };
                     println!(
-                        "progress timeout: exit={code}, requests={:?}, output={result}",
+                        "{action} timeout: exit={code}, requests={:?}, output={result}",
                         *calls.lock().unwrap()
                     );
                 }

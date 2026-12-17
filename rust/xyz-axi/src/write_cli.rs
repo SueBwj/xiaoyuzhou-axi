@@ -37,7 +37,7 @@ pub fn execute<T: Transport>(
     let (outcome, unknown_help) = match command {
         Command::Queue { action, eid } => (
             writes::queue(transport, action, eid),
-            "Run xyz-axi queue list before retrying; the update outcome may be unknown",
+            "The update outcome may be unknown. Run xyz-axi queue list; a missing episode in a truncated or incomplete list does not prove it is absent. Before retrying, check the queue in the official app using the same account.",
         ),
         Command::Progress { eid, seconds } => (
             writes::progress(transport, eid, seconds, now),
@@ -74,24 +74,24 @@ pub fn help(group: &str, subcommand: &str) -> serde_json::Value {
         ("queue", action @ ("add" | "remove")) => json!({
             "usage": format!("xyz-axi queue {action} <eid> [--format toon|json]"),
             "description": if action == "add" { "Add an episode to the playback queue" } else { "Remove an episode from the playback queue" },
-            "arguments": {"eid": "Required episode ID; replace EPISODE_ID in the examples"},
+            "arguments": {"eid": "Required episode ID; replace EPISODE.ID in the examples"},
             "options": {"--format": "toon (default) or json"},
             "examples": [
-                format!("xyz-axi queue {action} EPISODE_ID"),
-                format!("xyz-axi queue {action} EPISODE_ID --format json"),
+                format!("xyz-axi queue {action} EPISODE.ID"),
+                format!("xyz-axi queue {action} EPISODE.ID --format json"),
             ],
         }),
         _ => json!({
             "usage": "xyz-axi progress set <eid> --seconds <N> [--format toon|json]",
             "description": "Set the playback position in seconds",
-            "arguments": {"eid": "Required episode ID; replace EPISODE_ID in the examples"},
+            "arguments": {"eid": "Required episode ID; replace EPISODE.ID in the examples"},
             "options": {
                 "--seconds": "Required whole number from 0 to 9223372036854775807",
                 "--format": "toon (default) or json",
             },
             "examples": [
-                "xyz-axi progress set EPISODE_ID --seconds 120",
-                "xyz-axi progress set EPISODE_ID --seconds 0 --format json",
+                "xyz-axi progress set EPISODE.ID --seconds 120",
+                "xyz-axi progress set EPISODE.ID --seconds 0 --format json",
             ],
         }),
     }
