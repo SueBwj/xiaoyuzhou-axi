@@ -81,6 +81,25 @@ enum Format {
     Json,
 }
 
+impl Format {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Toon => "toon",
+            Self::Json => "json",
+        }
+    }
+}
+
+fn rerun_argv(command: &str, args: &[&str], format: &str) -> Value {
+    json!(
+        ["xyz-axi", command]
+            .into_iter()
+            .chain(args.iter().copied())
+            .chain(["--format", format])
+            .collect::<Vec<_>>()
+    )
+}
+
 fn render(value: &Value, format: Format) -> String {
     match format {
         Format::Json => format!("{}\n", serde_json::to_string_pretty(value).unwrap()),
@@ -268,10 +287,13 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
     }
     if remaining.starts_with(&["setup", "hooks"]) {
         let args = &remaining[2..];
-        if args == ["--help"] || args == ["-h"] {
+        if matches!(
+            args,
+            ["--help" | "-h"] | ["status" | "uninstall", "--help" | "-h"]
+        ) {
             return (
                 render(
-                    &json!({"usage":"xyz-axi setup hooks [status|uninstall] [--scope user|project]", "description":"Inspect or remove existing integrations; installation is not available"}),
+                    &json!({"usage":"xyz-axi setup hooks <status|uninstall> [--scope user|project] [--format toon|json]", "description":"Inspect or remove existing integrations; installation is not available", "default_scope":"user", "examples":["xyz-axi setup hooks status", "xyz-axi setup hooks uninstall --scope project"]}),
                     format,
                 ),
                 0,
@@ -382,9 +404,14 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
                 .request_json(op, query, body)
         };
         let result = if command == "episode" {
-            episode::run(&remaining[1..], &mut send)
+            episode::run(&remaining[1..], format.name(), &mut send)
         } else {
-            transcript::run(&remaining[1..], &mut send, network::fetch_transcript)
+            transcript::run(
+                &remaining[1..],
+                format.name(),
+                &mut send,
+                network::fetch_transcript,
+            )
         };
         return match result {
             Ok(value) => (render(&value, format), 0),
@@ -400,7 +427,7 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
                         "Valid flags: --input, --eid, --from, --to, --full, --format, --help"
                     }
                     ("VALIDATION_ERROR", Some("search")) => {
-                        "Valid flags: --input, --eid, --from, --to, --context, --limit, --format, --help"
+                        "Valid flags: --input, --eid, --from, --to, --context, --limit, --full, --format, --help"
                     }
                     ("VALIDATION_ERROR", Some("export")) => {
                         "Valid flags: --input, --eid, --from, --to, --output, --file-format, --format, --help"
@@ -472,7 +499,7 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
                 "xyz-axi history summary [--max-pages N] | xyz-axi history summary --input FILE",
                 vec![
                     "--input FILE: local 1.0.0 export",
-                    "--max-pages N: account page budget, default 2",
+                    "--max-pages N: account page budget 1 to 20, default 2",
                 ],
             ),
             _ => (
@@ -546,7 +573,9 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
         [] | ["--help"] | ["-h"] => json!({
             "description": "Xiaoyuzhou command line interface",
             "usage": "xyz-axi <auth|history|stats|queue|progress|inbox|recommendations|episode|transcript> [options]",
-            "help": "Use a command's --help for its options"
+            "help": "Use a command's --help for its options",
+            "setup": "xyz-axi setup hooks <status|uninstall> [--scope user|project]",
+            "examples": ["xyz-axi episode view episode123", "xyz-axi setup hooks status --format json"]
         }),
         ["auth", "--help"] | ["auth", "-h"] => json!({
             "description": "Manage Xiaoyuzhou authentication",
@@ -559,7 +588,8 @@ fn run(args: &[String], terminal: bool, services: &mut impl AuthServices) -> (St
         }),
         ["auth", "status", "--help"] | ["auth", "status", "-h"] => json!({
             "usage": "xyz-axi auth status [--format toon|json]",
-            "description": "Check the local session and verify it with the account service"
+            "description": "Check the local session and verify it with the account service",
+            "examples": ["xyz-axi auth status", "xyz-axi auth status --format json"]
         }),
         ["auth", "logout", "--help"] | ["auth", "logout", "-h"] => json!({
             "usage": "xyz-axi auth logout [--format toon|json]",
@@ -857,6 +887,9 @@ fn home_with_read_only(
             "total_played_formatted":total.map(|value| value["total_played_formatted"].clone()),
             "queue_count":queue.as_ref().ok().map(|queue| queue.ids.len()),
             "queue_has_more":queue.as_ref().ok().map(|queue| queue.has_more),
+            "queue_count_scope":"distinct_scanned",
+            "queue_total_count":queue.as_ref().ok().and_then(|queue| queue.total_count()),
+            "recent_history_returned":recent.as_array().map(Vec::len),
             "recent_history":recent,"degraded":degraded,"guidance":current_guidance()?}),
         )
     })();
@@ -905,7 +938,7 @@ fn episode_list_command(
     {
         return (
             render(
-                &json!({"usage":if inbox { "xyz-axi inbox list [--limit N] [--cursor TOKEN] [--fields LIST]" } else { "xyz-axi recommendations list --kind hot|trending|new [--max-pages N] [--fields LIST] | xyz-axi recommendations list --kind editor|for-you [--cursor TOKEN] [--max-pages N] [--fields LIST]" }, "description":if inbox { "Read subscription updates" } else { "Read recommended episodes" }, "fields":episode_lists::ALLOWED_FIELDS.iter().copied().filter(|field| !inbox || *field != "rank").collect::<Vec<_>>(),"default_fields":episode_lists::DEFAULT_FIELDS}),
+                &json!({"usage":if inbox { "xyz-axi inbox list [--limit N] [--cursor TOKEN] [--fields LIST]" } else { "xyz-axi recommendations list --kind hot|trending|new [--max-pages N] [--fields LIST] | xyz-axi recommendations list --kind editor|for-you [--cursor TOKEN] [--max-pages N] [--fields LIST]" }, "description":if inbox { "Read subscription updates" } else { "Read recommended episodes" }, "fields":episode_lists::ALLOWED_FIELDS.iter().copied().filter(|field| !inbox || *field != "rank").collect::<Vec<_>>(),"default_fields":episode_lists::DEFAULT_FIELDS, "bounds":if inbox { "limit 1 to 100, default 20" } else { "max-pages 1 to 8, default 1" }, "examples":if inbox { ["xyz-axi inbox list", "xyz-axi inbox list --limit 40 --fields eid,title"] } else { ["xyz-axi recommendations list --kind hot", "xyz-axi recommendations list --kind editor --max-pages 2"] }}),
                 format,
             ),
             0,
@@ -1007,7 +1040,25 @@ fn episode_list_command(
         }
     })();
     match result {
-        Ok(value) => (render(&value, format), 0),
+        Ok(mut value) => {
+            if let Some(next) = value["next_cursor"].as_str() {
+                let selected = fields.join(",");
+                let bound = if inbox {
+                    limit.unwrap_or(20)
+                } else {
+                    budget.unwrap_or(1)
+                }
+                .to_string();
+                let mut argv = vec!["list", "--fields", &selected, "--cursor", next];
+                if let Some(kind) = kind {
+                    argv.extend(["--kind", kind, "--max-pages", &bound]);
+                } else {
+                    argv.extend(["--limit", &bound]);
+                }
+                value["next_argv"] = rerun_argv(args[0], &argv, format.name());
+            }
+            (render(&value, format), 0)
+        }
         Err("INBOX_PAGE_CHANGED") => error(
             "Subscription updates changed while paging".into(),
             "Run xyz-axi inbox list without --cursor to start from the latest updates",
@@ -1132,10 +1183,11 @@ fn account_history(
         Ok((mut value, status)) => {
             if let Some(token) = value.get("next_cursor").and_then(Value::as_str) {
                 value["help"] = json!([format!(
-                    "xyz-axi history list --limit {} --fields {} --cursor {}",
+                    "xyz-axi history list --limit {} --fields {} --cursor {} --format {fmt}",
                     limit.unwrap_or(20),
                     fields.join(","),
-                    token
+                    token,
+                    fmt = format.name(),
                 )]);
             }
             if let Some(rows) = value.get_mut("rows").and_then(Value::as_array_mut) {
@@ -1171,7 +1223,7 @@ fn account_queue(args: &[&str], format: Format, services: &mut impl AuthServices
     if args == ["queue", "list", "--help"] || args == ["queue", "list", "-h"] {
         return (
             render(
-                &json!({"usage":"xyz-axi queue list [--limit N] [--fields LIST] [--format toon|json]", "description":"List queued episodes with remaining duration", "fields":ALLOWED, "default_fields":DEFAULT, "limit":"1 to 100, default 20"}),
+                &json!({"usage":"xyz-axi queue list [--limit N] [--fields LIST] [--format toon|json]", "description":"List queued episodes with remaining duration", "fields":ALLOWED, "default_fields":DEFAULT, "limit":"1 to 100, default 20", "examples":["xyz-axi queue list", "xyz-axi queue list --limit 50 --fields eid,title --format json"]}),
                 format,
             ),
             0,
@@ -1224,6 +1276,18 @@ fn account_queue(args: &[&str], format: Format, services: &mut impl AuthServices
     })();
     match result {
         Ok((mut value, status)) => {
+            let current = limit.unwrap_or(20);
+            let available = value["queue_count"].as_u64().unwrap_or(0).min(100);
+            if available > current as u64 {
+                let higher = available.to_string();
+                let selected = fields.join(",");
+                value["more_argv"] = rerun_argv(
+                    "queue",
+                    &["list", "--limit", &higher, "--fields", &selected],
+                    format.name(),
+                );
+                value["help"] = json!(["Use more_argv to return more of the scanned queue"]);
+            }
             if let Some(rows) = value.get_mut("rows").and_then(Value::as_array_mut) {
                 for row in rows {
                     if let Some(obj) = row.as_object_mut() {

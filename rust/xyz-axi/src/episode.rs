@@ -257,7 +257,21 @@ fn cursor_token(value: Option<&Value>, input: Option<&Cursor>) -> Result<Option<
     Ok(Some(token))
 }
 
-fn comment_row(value: &Value, fields: &[&str]) -> Result<Value, Error> {
+const COMMENT_DEFAULT: &[&str] = &["id", "author_nickname", "text_preview", "text_characters"];
+const COMMENT_FIELDS: &[&str] = &[
+    "id",
+    "author_nickname",
+    "text",
+    "text_preview",
+    "text_characters",
+    "like_count",
+    "reply_count",
+    "pinned",
+    "created_at",
+];
+const COMMENT_PREVIEW: usize = 240;
+
+fn comment_row(value: &Value, fields: &[&str]) -> Result<(Value, bool), Error> {
     if !value.is_object() {
         return Err(shape());
     }
@@ -268,21 +282,30 @@ fn comment_row(value: &Value, fields: &[&str]) -> Result<Value, Error> {
         _ => return Err(shape()),
     };
     let text = plain(optional_string(value, "text")?);
+    let chars = text.as_str().map(|text| text.graphemes(true).count());
+    let preview = text.as_str().map(|text| {
+        text.graphemes(true)
+            .take(COMMENT_PREVIEW)
+            .collect::<String>()
+    });
+    let preview_truncated = fields.contains(&"text_preview")
+        && !fields.contains(&"text")
+        && chars.is_some_and(|n| n > COMMENT_PREVIEW);
     let created_at = clean_id(optional_string(value, "createdAt")?);
     let pinned = match value.get("pinned") {
         None | Some(Value::Null) => Value::Null,
         Some(v) if v.is_boolean() => v.clone(),
         _ => return Err(shape()),
     };
-    let all = json!({"id":id,"author_nickname":author,"text":text,"like_count":optional_nonnegative(value, "likeCount")?,"reply_count":optional_nonnegative(value, "threadReplyCount")?,"pinned":pinned,"created_at":created_at});
+    let all = json!({"id":id,"author_nickname":author,"text":text,"text_preview":preview,"text_characters":chars,"like_count":optional_nonnegative(value, "likeCount")?,"reply_count":optional_nonnegative(value, "threadReplyCount")?,"pinned":pinned,"created_at":created_at});
     let mut row = serde_json::Map::new();
     for field in fields {
         row.insert((*field).into(), all[*field].clone());
     }
-    Ok(Value::Object(row))
+    Ok((Value::Object(row), preview_truncated))
 }
 
-pub fn run<F>(args: &[&str], mut request: F) -> Result<Value, Error>
+pub fn run<F>(args: &[&str], format: &str, mut request: F) -> Result<Value, Error>
 where
     F: FnMut(Operation, Option<&str>, Option<Vec<u8>>) -> Result<Value, &'static str>,
 {
@@ -302,7 +325,7 @@ where
         return Ok(if action == "view" {
             json!({"usage":"xyz-axi episode view <eid> [--full]", "description":"Read episode details with a 1,000-character preview"})
         } else {
-            json!({"usage":"xyz-axi episode comments <eid> [--limit N] [--cursor token] [--order hot|time|timestamp] [--fields fields]", "description":"Read primary comments for an episode"})
+            json!({"usage":"xyz-axi episode comments <eid> [--limit N] [--cursor token] [--order hot|time|timestamp] [--fields fields]", "description":"Read primary comments for an episode", "limit":"1 to 100, default 20", "default_order":"hot", "fields":COMMENT_FIELDS, "default_fields":COMMENT_DEFAULT, "preview_graphemes":COMMENT_PREVIEW, "examples":["xyz-axi episode comments episode123", "xyz-axi episode comments episode123 --order time --fields id,author_nickname,text --format json"]})
         });
     }
     let mut eid = None;
@@ -310,7 +333,8 @@ where
     let mut limit = 20usize;
     let mut cursor = None;
     let mut order = "hot";
-    let mut fields = vec!["id", "author_nickname", "text", "like_count", "created_at"];
+    let mut original_cursor = None;
+    let mut fields = COMMENT_DEFAULT.to_vec();
     let mut seen = std::collections::HashSet::new();
     let mut i = 1;
     while i < args.len() {
@@ -343,7 +367,10 @@ where
                         return Err(bad("--limit requires 1 to 100"));
                     }
                 }
-                "--cursor" => cursor = Some(cursor_value(value)?),
+                "--cursor" => {
+                    cursor = Some(cursor_value(value)?);
+                    original_cursor = Some(value);
+                }
                 "--order" => {
                     order = match value.to_ascii_lowercase().as_str() {
                         "hot" => "hot",
@@ -354,17 +381,10 @@ where
                 }
                 "--fields" => {
                     fields = value.split(',').collect();
-                    let allowed = [
-                        "id",
-                        "author_nickname",
-                        "text",
-                        "like_count",
-                        "reply_count",
-                        "pinned",
-                        "created_at",
-                    ];
                     let unique: std::collections::HashSet<_> = fields.iter().collect();
-                    if unique.len() != fields.len() || fields.iter().any(|f| !allowed.contains(f)) {
+                    if unique.len() != fields.len()
+                        || fields.iter().any(|f| !COMMENT_FIELDS.contains(f))
+                    {
                         return Err(bad("Invalid --fields"));
                     }
                 }
@@ -414,16 +434,21 @@ where
     };
     let next = cursor_token(raw_cursor, cursor.as_ref())?;
     let mut comments = Vec::new();
+    let mut preview_truncated = false;
     for item in entries.iter().take(limit) {
-        comments.push(comment_row(item, &fields)?);
+        let (row, truncated) = comment_row(item, &fields)?;
+        preview_truncated |= truncated;
+        comments.push(row);
     }
-    let totals = if root.get("totalCount").is_some() {
-        &root
-    } else {
-        outer
-    };
-    let total = optional_nonnegative(totals, "totalCount")?;
-    let mut value = json!({"eid":eid,"order":order,"returned":comments.len(),"total_count":total,"truncated":entries.len()>limit,"has_more":next.is_some(),"next_cursor":next,"comments":comments});
+    let totals = if outer.is_array() { &root } else { outer };
+    let total = totals
+        .get("totalCount")
+        .and_then(crate::stats::non_negative_integer)
+        .filter(|&n| {
+            usize::try_from(n).is_ok_and(|n| n >= entries.len())
+                && (n != 0 || (cursor.is_none() && next.is_none()))
+        });
+    let mut value = json!({"eid":eid,"order":order,"returned":comments.len(),"total_count":total,"total_count_source":total.map(|_| "service"),"preview_truncated":preview_truncated,"truncated":entries.len()>limit,"has_more":next.is_some(),"next_cursor":next,"comments":comments});
     if comments.is_empty() {
         value["message"] = json!(if cursor.is_some()
             || next.is_some()
@@ -434,11 +459,32 @@ where
             "No comments found for this episode"
         });
     }
+    let limit_arg = limit.to_string();
+    let base = ["comments", eid, "--order", order, "--limit", &limit_arg];
+    let mut help = Vec::new();
+    if preview_truncated {
+        let full_fields = fields
+            .iter()
+            .map(|&f| if f == "text_preview" { "text" } else { f })
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut argv = base.to_vec();
+        argv.extend(["--fields", &full_fields]);
+        if let Some(cursor) = original_cursor {
+            argv.extend(["--cursor", cursor]);
+        }
+        value["full_argv"] = crate::rerun_argv("episode", &argv, format);
+        help.push("Use full_argv to read full text on the same page");
+    }
     if let Some(next) = &next {
-        value["help"] = json!([format!(
-            "Run xyz-axi episode comments {eid} --order {order} --limit {limit} --fields {} --cursor {next}",
-            fields.join(",")
-        )]);
+        let selected_fields = fields.join(",");
+        let mut argv = base.to_vec();
+        argv.extend(["--fields", &selected_fields, "--cursor", next]);
+        value["next_argv"] = crate::rerun_argv("episode", &argv, format);
+        help.push("Use next_argv to read the next page with the same fields");
+    }
+    if !help.is_empty() {
+        value["help"] = json!(help);
     }
     Ok(value)
 }
@@ -446,6 +492,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run<F>(args: &[&str], request: F) -> Result<Value, Error>
+    where
+        F: FnMut(Operation, Option<&str>, Option<Vec<u8>>) -> Result<Value, &'static str>,
+    {
+        super::run(args, "json", request)
+    }
+
     fn response(body: Value) -> Value {
         body
     }
@@ -524,9 +578,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first["order"], "time");
-        assert_eq!(first["comments"][0].as_object().unwrap().len(), 5);
-        assert_eq!(first["comments"][0]["created_at"], Value::Null);
-        assert_eq!(first["comments"][0]["text"], "第一条主评论");
+        assert_eq!(first["comments"][0].as_object().unwrap().len(), 4);
+        assert_eq!(first["comments"][0]["text_characters"], 6);
+        assert_eq!(first["comments"][0]["text_preview"], "第一条主评论");
         let selected = run(
             &[
                 "comments",
@@ -591,8 +645,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first_empty["message"], "No comments on this page");
-        let next_command = first_empty["help"][0].as_str().unwrap();
-        assert!(next_command.contains("--limit 7 --fields id,pinned --cursor c2."));
+        assert_eq!(
+            first_empty["next_argv"],
+            json!([
+                "xyz-axi",
+                "episode",
+                "comments",
+                "ep-comments-1",
+                "--order",
+                "hot",
+                "--limit",
+                "7",
+                "--fields",
+                "id,pinned",
+                "--cursor",
+                first_empty["next_cursor"],
+                "--format",
+                "json"
+            ])
+        );
         let last_empty = run(
             &[
                 "comments",

@@ -68,11 +68,15 @@ where
         });
         json!({"eid":item.eid,"title":item.title,"podcast_title":item.podcast,"duration_seconds":item.duration,"progress_seconds":seconds,"progress_status":state.map(|p| p.status).unwrap_or("unknown"),"remaining_seconds":remaining})
     }).collect();
-    let mut value = json!({"source":"account","returned":rows.len(),"queue_count":queue.ids.len(),"truncated":queue.has_more || queue.ids.len() > limit,"has_more":queue.has_more || queue.ids.len() > limit,"rows":rows,"progress_coverage":if complete { "complete" } else { "partial" }});
+    let mut value = json!({"source":"account","returned":rows.len(),"queue_count":queue.ids.len(),"queue_count_scope":"distinct_scanned","total_count":queue.total_count(),"page_budget_reached":queue.has_more,"truncated":queue.has_more || queue.ids.len() > limit,"has_more":queue.has_more || queue.ids.len() > limit,"rows":rows,"progress_coverage":if complete { "complete" } else { "partial" }});
     if selected.is_empty() {
         value["message"] = json!("Your playback queue is empty");
-    } else if queue.has_more || queue.ids.len() > limit {
-        value["help"] = json!(["Increase --limit up to 100 to show more queued episodes"]);
+    }
+    if queue.has_more {
+        value["message"] = json!("Stopped at the five-page queue scan limit");
+    }
+    if queue.ids.len().min(100) > limit {
+        value["help"] = json!(["Increase --limit to return more of the scanned queue"]);
     }
     Ok((value, u8::from(!complete || queue.revision_changed)))
 }
