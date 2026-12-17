@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { assetFor } from '../skills/xiaoyuzhou/scripts/run.mjs';
 
 // Approved one-install path: run the real release binary behind an isolated download transport.
@@ -32,7 +33,7 @@ test('the Skill verifies the release asset, preserves the CLI contract and reuse
       mkdirSync(home, { recursive: true });
       const env = { SystemRoot: process.env.SystemRoot ?? '', HOME: home, USERPROFILE: home,
         LOCALAPPDATA: home, XDG_CACHE_HOME: home, PATH: home, MODE: mode };
-      const result = spawnSync(process.execPath, ['--import', preload, launcher, ...args],
+      const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, launcher, ...args],
         { env, cwd: root, encoding: 'utf8' });
       assert.ifError(result.error);
       return result;
