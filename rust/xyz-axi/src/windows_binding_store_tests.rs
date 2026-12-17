@@ -19,8 +19,13 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Self {
+        // The hosted runner's default temp ancestors are not part of the ACL fixture.
+        // CI supplies its scratch volume; local runs still use the OS temp directory.
+        let base = std::env::var_os("XYZ_AXI_BINDING_TEST_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
         Self {
-            root: tempfile::tempdir().unwrap(),
+            root: tempfile::tempdir_in(base).expect("create registry scratch directory"),
             user: User::current().unwrap(),
         }
     }
@@ -81,6 +86,9 @@ impl Scratch {
             CreateDirectoryW(wide(path.as_os_str()).as_ptr(), attributes)
         });
         assert_ne!(status, 0, "{}", io::Error::last_os_error());
+        let fixture = open_directory(&path).expect("open the new registry fixture");
+        check_entry(&fixture, self.user.sid(), Entry::Registry)
+            .expect("new registry fixture must have the current user's owner SID and a safe ACL");
         path
     }
 
