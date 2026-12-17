@@ -254,7 +254,7 @@ test('the Skill installs once and preserves the CLI contract on verified offline
       assert.equal(usage.stderr, '');
       assert.deepEqual(usage.events, []);
       const unavailable = f.invoke('pipe', 'unsupported', ['--version'], writer);
-      assert.equal(unavailable.status, 0, unavailable.stderr);
+      assert.equal(unavailable.status, 1, 'A closed stdout pipe must not hide a startup failure');
       assert.equal(unavailable.stderr, '');
       assert.deepEqual(unavailable.events, []);
       t.diagnostic(JSON.stringify({ case: 'closed-stdout', rustStatus: rust.status, launcherStatus: usage.status,

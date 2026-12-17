@@ -140,13 +140,13 @@ function outputFormat(args) {
   return { format: format ?? 'toon' };
 }
 
-async function reportFailure(record, format, status) {
+async function reportFailure(record, format, { status = 1, brokenPipeStatus = 1 } = {}) {
   // Records contain only fixed strings; the format errors starting with '-' need TOON quotes.
   const output = format === 'json' ? JSON.stringify(record)
     : Object.entries(record).map(([key, value]) => `${key}: ${value.startsWith('-') ? JSON.stringify(value) : value}`).join('\n');
-  // Node emits the write error even after calling the callback with it. The Rust CLI treats EPIPE as success.
+  // Node emits the write error even after calling the callback with it.
   process.exitCode = await new Promise((resolve) => {
-    const writeFailed = (error) => resolve(error.code === 'EPIPE' ? 0 : 1);
+    const writeFailed = (error) => resolve(error.code === 'EPIPE' ? brokenPipeStatus : 1);
     process.stdout.once('error', writeFailed);
     process.stdout.write(`${output}\n`, (error) => error ? writeFailed(error) : resolve(status));
   });
@@ -155,7 +155,9 @@ async function reportFailure(record, format, status) {
 async function main(args) {
   const { error, format } = outputFormat(args);
   if (error) {
-    await reportFailure({ code: 'VALIDATION_ERROR', error, help: 'Use --format toon or --format json' }, 'toon', 2);
+    // Match the Rust CLI's successful write outcome when the format diagnostic has no reader.
+    await reportFailure({ code: 'VALIDATION_ERROR', error, help: 'Use --format toon or --format json' },
+      'toon', { status: 2, brokenPipeStatus: 0 });
     return;
   }
 
@@ -170,7 +172,7 @@ async function main(args) {
     if (child.error) throw new LauncherError('SPAWN_FAILED');
   } catch (error) {
     if (!(error instanceof LauncherError)) throw error;
-    await reportFailure(error.record, format, 1);
+    await reportFailure(error.record, format);
     return;
   }
 
