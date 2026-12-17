@@ -262,7 +262,7 @@ where
         notices.push("Pagination stopped because the cursor repeated".into());
     }
     Ok(
-        json!({"source":"inbox","refreshed":client.was_refreshed()?,"requested_limit":limit,"returned":rows.len(),"empty":rows.is_empty(),"description_truncated":rows.iter().any(|row| row.get("description_total_characters").is_some()),"has_more":next.is_some(),"next_cursor":next,"stop_reason":if repeated { "cursor_loop" } else if next.is_some() { "more_available" } else { "complete" },"rows":rows,"help":notices}),
+        json!({"source":"inbox","refreshed":client.was_refreshed()?,"requested_limit":limit,"returned":rows.len(),"total_count":null,"empty":rows.is_empty(),"description_truncated":rows.iter().any(|row| row.get("description_total_characters").is_some()),"has_more":next.is_some(),"next_cursor":next,"stop_reason":if repeated { "cursor_loop" } else if next.is_some() { "more_available" } else { "complete" },"rows":rows,"help":notices}),
     )
 }
 
@@ -424,7 +424,7 @@ where
         notices.push("Pagination stopped because the cursor repeated".into());
     }
     Ok(
-        json!({"source":"recommendations", "refreshed":client.was_refreshed()?, "kind":kind, "pages_fetched":pages, "stop_reason":stop, "next_cursor":next, "empty":rows.is_empty(), "has_more":next.is_some(), "description_truncated":rows.iter().any(|row| row.get("description_total_characters").is_some()), "returned":rows.len(), "rows":rows, "help":notices}),
+        json!({"source":"recommendations", "refreshed":client.was_refreshed()?, "kind":kind, "pages_fetched":pages, "stop_reason":stop, "next_cursor":next, "empty":rows.is_empty(), "has_more":next.is_some(), "description_truncated":rows.iter().any(|row| row.get("description_total_characters").is_some()), "returned":rows.len(), "total_count":null, "rows":rows, "help":notices}),
     )
 }
 

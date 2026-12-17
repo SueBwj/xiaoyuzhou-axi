@@ -83,7 +83,7 @@ Both commands default to the four minimal fields `eid`, `title`, `podcast_title`
 
 `xyz-axi episode view <eid> [--full]` retrieves episode metadata and sanitized `shownotes` and `description` via `GET /v1/episode/get`. By default, `description` and `shownotes` are truncated to 1,000 characters with total character counts (`description_characters`, `shownotes_characters`) and a `--full` hint when truncated; `--full` returns the full sanitized text.
 
-`xyz-axi episode comments <eid> [--limit N] [--cursor <token>] [--order hot|time|timestamp] [--fields ...]` reads primary comments via `POST /v1/comment/list-primary` (read-only). `--limit` defaults to 20 (range 1–100), `--order` defaults to `hot`, and `--cursor` accepts the opaque `next_cursor` token from the prior page. `--fields` selects from `id`, `author_nickname`, `text`, `like_count`, `reply_count`, `pinned`, and `created_at`.
+`xyz-axi episode comments <eid> [--limit N] [--cursor <token>] [--order hot|time|timestamp] [--fields ...]` reads primary comments via `POST /v1/comment/list-primary` (read-only). `--limit` defaults to 20 (range 1–100), `--order` defaults to `hot`, and `--cursor` accepts the opaque `next_cursor` token from the prior page. `--fields` selects from `id`, `author_nickname`, `text`, `text_preview`, `text_characters`, `like_count`, `reply_count`, `pinned`, and `created_at`. The default columns are `id`, `author_nickname`, `text_preview` (up to 240 graphemes), and `text_characters`. When text is cut, `full_argv` requests the same page with `text`; `next_argv` preserves the current field selection and format. `total_count` is null when no valid service total is known.
 
 ### Local and remote transcripts
 
@@ -101,7 +101,7 @@ xyz-axi transcript export --input transcript.json --output transcript.md
 xyz-axi transcript export --eid <eid> --output transcript-copy.json --file-format json --format json
 ```
 
-Time bounds are seconds and the interval is `[from,to)`. View defaults to the first 1,000 characters and reports truncation; `--full` removes that limit. Search is case-sensitive literal text; context counts adjacent segments within the requested interval and limit counts matching segments. Export writes a private new file atomically and refuses any existing destination. Markdown uses millisecond timestamps; JSON uses the same `startMs` and `text` input schema. `--file-format` controls the file independently of stdout's `--format`.
+Time bounds are seconds and the interval is `[from,to)`. View and search default to a 1,000-grapheme text budget. Search is case-sensitive literal text and prioritizes hits over context. `--context` counts adjacent segments within the requested interval, and `--limit` counts matching segments (default 20). `--full` removes only the text budget. When present, `full_argv` and `more_matches_argv` are argument arrays including the executable, not shell strings. They retain the selected source, interval, and output format. Export writes a private new file atomically and refuses any existing destination. Markdown uses millisecond timestamps; JSON uses the same `startMs` and `text` input schema. `--file-format` controls the file independently of stdout's `--format`.
 
 The on-demand Skill installs no session hook. See [compatibility](docs/compatibility.md), [API research](docs/api-research.md), and the [capability ledger](docs/endpoints.yaml) for scope and evidence.
 

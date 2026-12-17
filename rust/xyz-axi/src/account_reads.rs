@@ -38,6 +38,13 @@ pub struct QueuePage {
     pub ids: Vec<String>,
     pub has_more: bool,
     pub revision_changed: bool,
+    consistent: bool,
+}
+
+impl QueuePage {
+    pub fn total_count(&self) -> Option<usize> {
+        (!self.has_more && self.consistent).then_some(self.ids.len())
+    }
 }
 
 pub fn queue<S, T>(
@@ -59,6 +66,7 @@ where
     let mut cursor: Option<Value> = None;
     let mut revision: Option<String> = None;
     let mut revision_changed = false;
+    let mut revision_missing = false;
     for page in 1..=max_pages {
         let payload = match &cursor {
             Some(cursor) => serde_json::json!({"loadMoreKey":cursor}),
@@ -85,6 +93,8 @@ where
             } else {
                 revision = Some(sha.to_owned());
             }
+        } else {
+            revision_missing = true;
         }
         for entry in list {
             let id = entry
@@ -107,6 +117,7 @@ where
             return Ok(QueuePage {
                 ids,
                 has_more: false,
+                consistent: page == 1 || (!revision_changed && !revision_missing),
                 revision_changed,
             });
         };
@@ -117,6 +128,7 @@ where
             return Ok(QueuePage {
                 ids,
                 has_more: true,
+                consistent: false,
                 revision_changed,
             });
         }

@@ -102,3 +102,95 @@ fn searches_single_dash_keywords_in_legacy_integral_timestamps() {
         serde_json::json!([{"start_ms": 1000, "text": "-match"}])
     );
 }
+
+// XIRP-14: exercise real public-domain text through the emitted argv, not a shell.
+#[test]
+fn approved_scoped_full_argv_replays_the_same_input_and_fractional_interval() {
+    // Gettysburg Address, Bliss copy (Library of Congress).
+    let address = concat!(
+        "Four score and seven years ago our fathers brought forth on this continent, a new nation, conceived in Liberty, and dedicated to the proposition that all men are created equal. ",
+        "Now we are engaged in a great civil war, testing whether that nation, or any nation so conceived and so dedicated, can long endure. We are met on a great battle-field of that war. We have come to dedicate a portion of that field, as a final resting place for those who here gave their lives that that nation might live. It is altogether fitting and proper that we should do this. ",
+        "But, in a larger sense, we can not dedicate—we can not consecrate—we can not hallow—this ground. The brave men, living and dead, who struggled here, have consecrated it, far above our poor power to add or detract. The world will little note, nor long remember what we say here, but it can never forget what they did here. It is for us the living, rather, to be dedicated here to the unfinished work which they who fought here have thus far so nobly advanced. It is rather for us to be here dedicated to the great task remaining before us."
+    );
+    let closing = "That this nation, under God, shall have a new birth of freedom—and that government of the people, by the people, for the people, shall not perish from the earth.";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("speaker's notes & transcript.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!([
+            {"startMs":0,"text":"Gettysburg, Pennsylvania"},
+            {"startMs":1250,"text":address},
+            {"startMs":1875,"text":closing},
+            {"startMs":2500,"text":"Abraham Lincoln"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let path = path.to_str().unwrap();
+    let interval = ["--input", path, "--from", "1.250", "--to", "2.500"];
+    let mut view = vec!["transcript", "view"];
+    view.extend(interval);
+    let (code, preview) = cli(&view);
+    assert_eq!(code, 0);
+    assert_eq!(preview["returned"], 1);
+    let mut expected = vec!["xyz-axi"];
+    expected.extend(&view);
+    expected.extend(["--full", "--format", "json"]);
+    assert_eq!(preview["full_argv"], serde_json::json!(expected));
+    let output = Command::new(env!("CARGO_BIN_EXE_xyz-axi"))
+        .args(
+            preview["full_argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .map(|v| v.as_str().unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let full: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(full.get("full_argv").is_none());
+    assert_eq!(
+        full["segments"],
+        serde_json::json!([
+            {"start_ms":1250,"text":address}, {"start_ms":1875,"text":closing}
+        ])
+    );
+
+    let toon = Command::new(env!("CARGO_BIN_EXE_xyz-axi"))
+        .args(&view)
+        .output()
+        .unwrap();
+    assert!(toon.status.success());
+    let toon = String::from_utf8(toon.stdout).unwrap();
+    let path_literal = if cfg!(windows) {
+        serde_json::to_string(path).unwrap()
+    } else {
+        path.to_owned()
+    };
+    assert!(toon.lines().any(|line| line == format!(
+        "full_argv[12]: xyz-axi,transcript,view,\"--input\",{path_literal},\"--from\",\"1.250\",\"--to\",\"2.500\",\"--full\",\"--format\",toon"
+    )));
+    assert!(toon.lines().any(|line| line == "from_seconds: 1.25"));
+    assert!(toon.lines().any(|line| line == "returned: 1"));
+
+    let mut search = vec!["transcript", "search", "birth of freedom", "--context", "1"];
+    search.extend(interval);
+    let (code, result) = cli(&search);
+    assert_eq!(code, 0);
+    assert_eq!(result["matches"], 1);
+    assert_eq!(result["returned_matches"], 1);
+    assert_eq!(result["segments"][1]["text"], closing);
+    assert_eq!(
+        result["truncation_reasons"],
+        serde_json::json!(["text_budget"])
+    );
+    let returned_glyphs = result["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["text"].as_str().unwrap().chars().count())
+        .sum::<usize>();
+    assert_eq!(returned_glyphs, 1000); // This fixture has no multi-scalar grapheme clusters.
+}

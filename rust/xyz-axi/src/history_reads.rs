@@ -122,7 +122,8 @@ where
         }
         cursor = Some(value.clone());
     }
-    let sliced = records.len() > limit;
+    let scanned = records.len();
+    let sliced = scanned > limit;
     records.truncate(limit);
     let ids: Vec<_> = records
         .iter()
@@ -165,7 +166,7 @@ where
             .map(|cursor| crate::cursor::encode(&json!(cursor)))
             .transpose()?
     };
-    let mut value = json!({"source":"account","returned":rows.len(),"has_more":has_more,"next_cursor":output_cursor,"truncated":sliced,"history_coverage":if has_more { "partial" } else { "complete" },"progress_coverage":if complete { "complete" } else { "partial" },"rows":rows});
+    let mut value = json!({"source":"account","returned":rows.len(),"scanned":scanned,"total_count":null,"has_more":has_more,"next_cursor":output_cursor,"truncated":sliced,"history_coverage":if has_more || initial.is_some() { "partial" } else { "complete" },"progress_coverage":if complete { "complete" } else { "partial" },"rows":rows});
     if recent && (sliced || has_more) {
         value["help"] = json!(["Run xyz-axi history list to see more entries"]);
     } else if sliced {
@@ -176,7 +177,11 @@ where
         )]);
     }
     if value["rows"].as_array().is_some_and(Vec::is_empty) {
-        value["message"] = json!("No listening history found on this account");
+        value["message"] = json!(if initial.is_some() {
+            "No listening history on this page"
+        } else {
+            "No listening history found on this account"
+        });
     }
     Ok((value, u8::from(!complete)))
 }
@@ -285,7 +290,7 @@ where
         }
         cursor = Some(next);
     }
-    let mut value = json!({"source":"account", "pages_fetched":pages, "max_pages":max_pages, "history_count":count, "distinct_episode_count":episodes.len(), "missing_episode_id_count":missing_eid, "duplicate_episode_id_count":duplicate_eid, "distinct_podcast_count":podcasts.len(), "missing_podcast_id_count":missing_pid, "duplicate_podcast_id_count":duplicate_pid, "has_more":has_more, "history_coverage":if has_more { "partial" } else { "complete" }});
+    let mut value = json!({"source":"account", "pages_fetched":pages, "max_pages":max_pages, "history_count":count, "history_count_scope":"scanned_rows", "total_count":null, "distinct_episode_count":episodes.len(), "missing_episode_id_count":missing_eid, "duplicate_episode_id_count":duplicate_eid, "distinct_podcast_count":podcasts.len(), "missing_podcast_id_count":missing_pid, "duplicate_podcast_id_count":duplicate_pid, "has_more":has_more, "history_coverage":if has_more { "partial" } else { "complete" }});
     if count == 0 {
         value["message"] = json!("No listening history found on this account");
     }

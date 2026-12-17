@@ -77,7 +77,7 @@ fn parse_options(action: &str, args: &[&str]) -> Result<Options, String> {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i];
-        if arg == "--full" && action == "view" {
+        if arg == "--full" && matches!(action, "view" | "search") {
             if !seen.insert(arg) {
                 return Err("Repeated --full".into());
             }
@@ -247,7 +247,13 @@ fn write_new(path: &str, data: &[u8]) -> Result<(), &'static str> {
     }
 }
 
-fn process(action: &str, all: &[Segment], opts: &Options) -> Result<Value, &'static str> {
+fn process(
+    action: &str,
+    all: &[Segment],
+    opts: &Options,
+    args: &[&str],
+    format: &str,
+) -> Result<Value, &'static str> {
     use serde_json::json;
     let scoped: Vec<&Segment> = all
         .iter()
@@ -258,7 +264,9 @@ fn process(action: &str, all: &[Segment], opts: &Options) -> Result<Value, &'sta
         .collect();
     let characters: usize = scoped.iter().map(|s| s.text.graphemes(true).count()).sum();
     let mut matches = 0;
-    let mut truncated = false;
+    let mut text_truncated = false;
+    let mut limit_truncated = false;
+    let mut returned_matches = 0;
     let mut selected: Vec<(u64, String)> = Vec::new();
     if action == "search" {
         let hits: Vec<usize> = scoped
@@ -269,19 +277,51 @@ fn process(action: &str, all: &[Segment], opts: &Options) -> Result<Value, &'sta
             .collect();
         matches = hits.len();
         let limit = opts.limit.unwrap_or(20);
-        truncated = matches > limit;
+        limit_truncated = matches > limit;
         let mut included = vec![false; scoped.len()];
         for &i in hits.iter().take(limit) {
             let lo = i.saturating_sub(opts.context);
             let hi = i.saturating_add(opts.context).min(scoped.len() - 1);
             included[lo..=hi].fill(true);
         }
+        let mut remaining = if opts.full { usize::MAX } else { 1000 };
+        let mut previews = vec![None; scoped.len()];
+        let priority = hits.iter().take(limit).copied().chain(
+            (0..scoped.len())
+                .filter(|&i| included[i] && hits[..matches.min(limit)].binary_search(&i).is_err()),
+        );
+        for i in priority {
+            let text = &scoped[i].text;
+            let hit = hits[..matches.min(limit)]
+                .binary_search(&i)
+                .ok()
+                .and_then(|_| text.find(opts.keyword.as_deref().unwrap_or("")));
+            let total = text.graphemes(true).count();
+            if remaining == 0 {
+                text_truncated = true;
+                continue;
+            }
+            let excerpt = if total <= remaining {
+                text.clone()
+            } else {
+                text_truncated = true;
+                text.grapheme_indices(true)
+                    .skip_while(|(offset, glyph)| {
+                        hit.is_some_and(|start| offset + glyph.len() <= start)
+                    })
+                    .take(remaining)
+                    .map(|(_, glyph)| glyph)
+                    .collect()
+            };
+            remaining -= excerpt.graphemes(true).count();
+            returned_matches += usize::from(hit.is_some());
+            previews[i] = Some(excerpt);
+        }
         selected.extend(
             scoped
                 .iter()
-                .zip(included)
-                .filter(|(_, keep)| *keep)
-                .map(|(s, _)| (s.start_ms, s.text.clone())),
+                .zip(previews)
+                .filter_map(|(s, text)| text.map(|text| (s.start_ms, text))),
         );
     } else if action == "view" && !opts.full {
         let mut remaining = 1000;
@@ -293,24 +333,49 @@ fn process(action: &str, all: &[Segment], opts: &Options) -> Result<Value, &'sta
             remaining -= text.graphemes(true).count();
             selected.push((segment.start_ms, text));
         }
-        truncated = characters > 1000;
+        text_truncated = characters > 1000;
     } else {
         selected.extend(scoped.iter().map(|s| (s.start_ms, s.text.clone())));
     }
-    let mut result = json!({"source": if opts.input.is_some() {"local_file"} else {"remote_transcript"}, "segments_total": all.len(), "characters": characters, "from_seconds": opts.from, "to_seconds": opts.to, "returned": selected.len(), "truncated": truncated});
+    let mut result = json!({"source": if opts.input.is_some() {"local_file"} else {"remote_transcript"}, "segments_total": all.len(), "characters": characters, "from_seconds": opts.from, "to_seconds": opts.to, "returned": selected.len(), "truncated": text_truncated || limit_truncated});
     if let Some(eid) = &opts.eid {
         result["eid"] = json!(eid);
     }
+    let mut help = Vec::new();
+    let mut reasons = Vec::new();
     if action == "search" {
         result["matches"] = json!(matches);
+        result["returned_matches"] = json!(returned_matches);
+        if limit_truncated {
+            reasons.push("hit_limit");
+            let limit = opts.limit.unwrap_or(20);
+            if limit < 1000 {
+                let mut rerun = args.to_vec();
+                let higher = matches.min(1000).to_string();
+                if let Some(i) = rerun.iter().position(|&arg| arg == "--limit") {
+                    rerun[i + 1] = &higher;
+                } else {
+                    rerun.extend(["--limit", &higher]);
+                }
+                result["more_matches_argv"] = crate::rerun_argv("transcript", &rerun, format);
+                help.push(
+                    "Use more_matches_argv to increase the hit limit without changing the query",
+                );
+            }
+        }
     }
-    if action == "view" && truncated {
-        let source = if opts.input.is_some() {
-            "--input <file>".to_owned()
-        } else {
-            format!("--eid {}", opts.eid.as_deref().unwrap_or(""))
-        };
-        result["help"] = json!([format!("Run `xyz-axi transcript view {source} --full`")]);
+    if text_truncated {
+        reasons.push("text_budget");
+        let mut rerun = args.to_vec();
+        rerun.push("--full");
+        result["full_argv"] = crate::rerun_argv("transcript", &rerun, format);
+        help.push("Use full_argv to rerun without the text budget");
+    }
+    if !reasons.is_empty() {
+        result["truncation_reasons"] = json!(reasons);
+    }
+    if !help.is_empty() {
+        result["help"] = json!(help);
     }
     if let Some(path) = &opts.output {
         let file_format = opts.file_format.as_deref().unwrap_or("markdown");
@@ -349,6 +414,7 @@ fn process(action: &str, all: &[Segment], opts: &Options) -> Result<Value, &'sta
 
 pub fn run<F, D>(
     args: &[&str],
+    format: &str,
     mut request: F,
     mut download: D,
 ) -> Result<Value, (&'static str, String, u8)>
@@ -380,13 +446,13 @@ where
     if args.len() == 2 && ["--help", "-h"].contains(&args[1]) {
         return Ok(match action {
             "view" => {
-                json!({"usage":"xyz-axi transcript view (--input <file>|--eid <eid>) [--from seconds] [--to seconds] [--full]", "description":"Preview a transcript; --full disables the 1,000-character limit"})
+                json!({"usage":"xyz-axi transcript view (--input <file>|--eid <eid>) [--from seconds] [--to seconds] [--full]", "description":"Preview up to 1,000 graphemes; --full removes the text budget", "range":"Seconds; includes --from, excludes --to", "examples":["xyz-axi transcript view --input speech.json", "xyz-axi transcript view --eid episode123 --from 3.25 --to 12.5 --full --format json"]})
             }
             "search" => {
-                json!({"usage":"xyz-axi transcript search <keyword> (--input <file>|--eid <eid>) [--from seconds] [--to seconds] [--context N] [--limit N]", "description":"Search transcript text and include surrounding segments"})
+                json!({"usage":"xyz-axi transcript search <keyword> (--input <file>|--eid <eid>) [--from seconds] [--to seconds] [--context N] [--limit N] [--full] [--format toon|json]", "description":"Search transcript text and include surrounding segments", "limit":"1 to 1000, default 20 hits", "context":"0 to 100 segments on each side, default 0", "text_budget":"1,000 graphemes unless --full", "examples":["xyz-axi transcript search country --input speech.json", "xyz-axi transcript search climate --eid episode123 --context 1 --full"]})
             }
             _ => {
-                json!({"usage":"xyz-axi transcript export (--input <file>|--eid <eid>) --output <file> [--file-format markdown|json] [--from seconds] [--to seconds]", "description":"Write a private new transcript file without overwriting"})
+                json!({"usage":"xyz-axi transcript export (--input <file>|--eid <eid>) --output <file> [--file-format markdown|json] [--from seconds] [--to seconds]", "description":"Write a private new transcript file without overwriting; default file format is markdown", "examples":["xyz-axi transcript export --input speech.json --output clip.md", "xyz-axi transcript export --eid episode123 --from 3.25 --output clip.json --file-format json"]})
             }
         });
     }
@@ -477,8 +543,8 @@ where
             message,
         )
     })?;
-    let mut result =
-        process(action, &segments, &opts).map_err(|message| failure("LOCAL_IO_ERROR", message))?;
+    let mut result = process(action, &segments, &opts, args, format)
+        .map_err(|message| failure("LOCAL_IO_ERROR", message))?;
     if let Some(media_id) = media_id_result {
         result["media_id"] = json!(media_id);
     }
@@ -488,6 +554,22 @@ where
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    fn run<F, D>(
+        args: &[&str],
+        request: F,
+        download: D,
+    ) -> Result<Value, (&'static str, String, u8)>
+    where
+        F: FnMut(
+            crate::network::Operation,
+            Option<&str>,
+            Option<Vec<u8>>,
+        ) -> Result<Value, &'static str>,
+        D: FnMut(&str) -> Result<Vec<u8>, &'static str>,
+    {
+        super::run(args, "json", request, download)
+    }
     use std::fs;
 
     fn fixture() -> tempfile::TempDir {

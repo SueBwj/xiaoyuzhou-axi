@@ -240,6 +240,8 @@ fn approved_queue_list_resolves_metadata_and_remaining_seconds() {
     let (limited, _) = crate::queue_reads::list(&client, 1).unwrap();
     assert_eq!(limited["truncated"], true);
     assert_eq!(limited["returned"], 1);
+    // XIRP-14: a sliced result still knows the complete two-episode queue.
+    assert_eq!(limited["total_count"], 2);
     assert!(limited["help"][0].as_str().unwrap().contains("--limit"));
 }
 
