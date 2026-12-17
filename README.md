@@ -13,7 +13,17 @@ Offline tests use synthetic sessions.
 
 ## AXI interface
 
-Install `skills/xiaoyuzhou/SKILL.md` as an on-demand skill. Use `xyz-axi setup hooks status` to inspect existing integrations and `xyz-axi setup hooks uninstall` to remove managed entries. Add `--scope project` for project-scoped entries. Hook installation and session context are currently unavailable. Codex's shared user feature switch remains enabled after uninstall. User-scope configuration follows `CODEX_HOME` and `CLAUDE_CONFIG_DIR` when set. OpenCode uses `OPENCODE_CONFIG_DIR`, or `XDG_CONFIG_HOME` when that override is absent.
+With Node.js 22 or later, install the on-demand Skill:
+
+```sh
+npx skills add SueBwj/xiaoyuzhou-axi --skill xiaoyuzhou
+```
+
+Installation copies the Skill and its launcher without running them. On first use, the launcher downloads the pinned GitHub release binary and its SHA-256 checksum, verifies the binary, and caches it for offline reuse. No separate CLI installation or PATH change is needed. The launcher targets Apple Silicon macOS, x64 Linux, and x64 Windows. It requires the `v1.0.0` release assets; until those assets are published, use the local Cargo build below.
+
+For account features, run `node "<skill-dir>/scripts/run.mjs" auth login` with the installed Skill directory in your interactive terminal and complete the QR scan.
+
+Use `xyz-axi setup hooks status` to inspect existing integrations and `xyz-axi setup hooks uninstall` to remove managed entries. Add `--scope project` for project-scoped entries. Hook installation and session context are currently unavailable. Codex's shared user feature switch remains enabled after uninstall. User-scope configuration follows `CODEX_HOME` and `CLAUDE_CONFIG_DIR` when set. OpenCode uses `OPENCODE_CONFIG_DIR`, or `XDG_CONFIG_HOME` when that override is absent.
 
 Build and install the executable locally:
 
@@ -93,7 +103,7 @@ xyz-axi transcript export --eid <eid> --output transcript-copy.json --file-forma
 
 Time bounds are seconds and the interval is `[from,to)`. View defaults to the first 1,000 characters and reports truncation; `--full` removes that limit. Search is case-sensitive literal text; context counts adjacent segments within the requested interval and limit counts matching segments. Export writes a private new file atomically and refuses any existing destination. Markdown uses millisecond timestamps; JSON uses the same `startMs` and `text` input schema. `--file-format` controls the file independently of stdout's `--format`.
 
-For an agent that supports on-demand skills, copy `skills/xiaoyuzhou` into its skill directory. No session hook is installed. See [compatibility](docs/compatibility.md), [API research](docs/api-research.md), and the [capability ledger](docs/endpoints.yaml) for scope and evidence.
+The on-demand Skill installs no session hook. See [compatibility](docs/compatibility.md), [API research](docs/api-research.md), and the [capability ledger](docs/endpoints.yaml) for scope and evidence.
 
 ### History summary
 
