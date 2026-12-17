@@ -16,7 +16,8 @@ const failures = {
   DOWNLOAD_TOO_LARGE: ['The release asset exceeded its download limit', 'Check the pinned release assets before retrying and do not bypass the limit'],
   INTEGRITY_FAILED: ['The downloaded asset failed SHA-256 verification', 'Check the binary and its SHA-256 file on the pinned release before retrying'],
   CACHE_INTEGRITY_FAILED: ['The cached binary failed SHA-256 verification', 'Remove this version of xiaoyuzhou-axi from the launcher cache and rerun to download a verified copy'],
-  CACHE_IO_FAILED: ['Could not read or install the cached binary', 'Check write permissions and free space in the xiaoyuzhou-axi launcher cache and fix any file blocking its directory'],
+  HASH_UNAVAILABLE: ['Could not compute the SHA-256 digest', 'Use Node.js 22 or later with SHA-256 enabled and rerun'],
+  CACHE_IO_FAILED: ['Could not read or install the cached binary', 'Restore read access to the binary and checksum or remove the affected version. Check cache write access and free space and clear any file blocking the cache directory before retrying'],
   SPAWN_FAILED: ['Could not start the verified binary', 'Check that execution is allowed from the launcher cache and that the binary matches your platform'],
 };
 
@@ -54,9 +55,14 @@ export function digest(bytes) {
 
 function verify(bytes, checksum, code) {
   const expected = checksum.trim();
-  if (!/^[0-9a-f]{64}$/.test(expected) || digest(bytes) !== expected) {
-    throw new LauncherError(code);
+  if (!/^[0-9a-f]{64}$/.test(expected)) throw new LauncherError(code);
+  let actual;
+  try {
+    actual = digest(bytes);
+  } catch {
+    throw new LauncherError('HASH_UNAVAILABLE');
   }
+  if (actual !== expected) throw new LauncherError(code);
 }
 
 async function download(name, limit) {
@@ -134,18 +140,22 @@ function outputFormat(args) {
   return { format: format ?? 'toon' };
 }
 
-function reportFailure(record, format, status) {
+async function reportFailure(record, format, status) {
   // Records contain only fixed strings; the format errors starting with '-' need TOON quotes.
   const output = format === 'json' ? JSON.stringify(record)
     : Object.entries(record).map(([key, value]) => `${key}: ${value.startsWith('-') ? JSON.stringify(value) : value}`).join('\n');
-  process.stdout.write(`${output}\n`);
-  process.exitCode = status;
+  // Node emits the write error even after calling the callback with it. The Rust CLI treats EPIPE as success.
+  process.exitCode = await new Promise((resolve) => {
+    const writeFailed = (error) => resolve(error.code === 'EPIPE' ? 0 : 1);
+    process.stdout.once('error', writeFailed);
+    process.stdout.write(`${output}\n`, (error) => error ? writeFailed(error) : resolve(status));
+  });
 }
 
 async function main(args) {
   const { error, format } = outputFormat(args);
   if (error) {
-    reportFailure({ code: 'VALIDATION_ERROR', error, help: 'Use --format toon or --format json' }, 'toon', 2);
+    await reportFailure({ code: 'VALIDATION_ERROR', error, help: 'Use --format toon or --format json' }, 'toon', 2);
     return;
   }
 
@@ -160,7 +170,7 @@ async function main(args) {
     if (child.error) throw new LauncherError('SPAWN_FAILED');
   } catch (error) {
     if (!(error instanceof LauncherError)) throw error;
-    reportFailure(error.record, format, 1);
+    await reportFailure(error.record, format, 1);
     return;
   }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -19,7 +19,9 @@ function fixture(t) {
   writeFileSync(preload, `
     import { appendFileSync, readFileSync } from 'node:fs';
     import childProcess from 'node:child_process';
+    import crypto from 'node:crypto';
     import { syncBuiltinESMExports } from 'node:module';
+    import { setTimeout } from 'node:timers/promises';
     const { MODE, TRACE } = process.env;
     const record = (event) => appendFileSync(TRACE, event + '\\n');
     const { spawnSync } = childProcess;
@@ -27,13 +29,31 @@ function fixture(t) {
       record('spawn');
       return spawnSync(...args);
     };
+    if (MODE === 'hash-error' || MODE === 'cached-hash-error') {
+      crypto.createHash = () => { throw new Error('private hash diagnostic'); };
+    }
     syncBuiltinESMExports();
     if (MODE === 'unsupported') Object.defineProperty(process, 'arch', { value: 'ia32' });
-    globalThis.fetch = async (url) => {
+    if (MODE === 'timeout') {
+      const realTimeout = AbortSignal.timeout;
+      AbortSignal.timeout = (ms) => {
+        record('timeout:' + ms);
+        return realTimeout(1);
+      };
+    }
+    globalThis.fetch = async (url, { signal }) => {
       record('fetch');
       if (MODE === 'offline' || MODE === 'unsupported') throw new Error('unexpected network');
       if (url === ${JSON.stringify(base + asset + '.sha256')}) {
         if (MODE === 'missing') return new Response('private response body', {status: 404});
+        if (MODE === 'timeout') {
+          try {
+            await setTimeout(1000, undefined, { signal });
+          } catch (error) {
+            record(signal.reason?.name ?? 'unknown abort');
+            throw error;
+          }
+        }
         if (MODE === 'stream-error') return new Response(new ReadableStream({
           start(controller) { controller.error(new Error('private stream diagnostic')); }
         }));
@@ -64,17 +84,17 @@ function fixture(t) {
   const entry = (name) => join(cache(name), 'v1.0.0', `${process.platform}-${process.arch}`);
   const binary = (name) => join(entry(name), binaryName);
   let invocation = 0;
-  function run(name, mode, ...args) {
+  function invoke(name, mode, args, stdout = 'pipe') {
     mkdirSync(home(name), { recursive: true });
     const trace = join(root, `trace-${++invocation}`);
     const env = { SystemRoot: process.env.SystemRoot ?? '', HOME: home(name), USERPROFILE: home(name),
       LOCALAPPDATA: home(name), XDG_CACHE_HOME: home(name), PATH: home(name), MODE: mode, TRACE: trace };
     const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, launcher, ...args],
-      { env, cwd: root, encoding: 'utf8' });
+      { env, cwd: root, encoding: 'utf8', stdio: ['ignore', stdout, 'pipe'] });
     assert.ifError(result.error);
     return { ...result, name, events: existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n') : [], cwd: root };
   }
-  return { root, run, cache, entry, binary, assetFile, launcher };
+  return { root, invoke, run: (name, mode, ...args) => invoke(name, mode, args), cache, entry, binary, assetFile, launcher };
 }
 
 function failure(t, result, { code, status = 1, format = 'toon', help, events, downloads = false }) {
@@ -92,7 +112,7 @@ function failure(t, result, { code, status = 1, format = 'toon', help, events, d
   assert.ok(record.error.trim());
   assert.match(record.help, help);
   assert.ok(!result.stdout.includes(result.cwd));
-  assert.doesNotMatch(result.stdout, /private response body|private stream diagnostic|unexpected network|unexpected asset URL/);
+  assert.doesNotMatch(result.stdout, /private response body|private stream diagnostic|private hash diagnostic|unexpected network|unexpected asset URL/);
   assert.equal(result.stderr, downloads ? `xiaoyuzhou: downloading ${assetFor(process.platform, process.arch)} from https://github.com/SueBwj/xiaoyuzhou-axi/releases/download/v1.0.0\n` : '');
   assert.deepEqual(result.events, events);
   t.diagnostic(JSON.stringify({ case: result.name, status: result.status, format, stdout: result.stdout,
@@ -106,9 +126,11 @@ test('launcher failures report one structured error and never start an unverifie
     ['unsupported', 'UNSUPPORTED_PLATFORM', /Apple Silicon macOS/, [], false],
     ['missing', 'DOWNLOAD_FAILED', /Check your connection/, ['fetch'], true],
     ['stream-error', 'DOWNLOAD_FAILED', /Check your connection/, ['fetch'], true],
+    ['timeout', 'DOWNLOAD_FAILED', /Check your connection/, ['timeout:60000', 'fetch', 'TimeoutError'], true],
     ['large-checksum', 'DOWNLOAD_TOO_LARGE', /do not bypass the limit/, ['fetch'], true],
     ['large-binary', 'DOWNLOAD_TOO_LARGE', /do not bypass the limit/, ['fetch', 'fetch'], true],
     ['bad', 'INTEGRITY_FAILED', /Check the binary and its SHA-256 file/, ['fetch', 'fetch'], true],
+    ['hash-error', 'HASH_UNAVAILABLE', /Node\.js 22 or later with SHA-256 enabled/, ['fetch', 'fetch'], true],
   ];
   for (const [mode, code, help, events, downloads] of cases) {
     for (const format of ['toon', 'json']) {
@@ -128,10 +150,18 @@ test('launcher failures report one structured error and never start an unverifie
   });
   assert.equal(readFileSync(checksum, 'utf8'), wrongChecksum);
 
+  const bytes = readFileSync(f.assetFile);
+  mkdirSync(f.entry('cached-hash-error'), { recursive: true });
+  writeFileSync(f.binary('cached-hash-error'), bytes, { mode: 0o700 });
+  writeFileSync(join(f.entry('cached-hash-error'), 'sha256'), `${digest(bytes)}\n`);
+  failure(t, f.run('cached-hash-error', 'cached-hash-error', '--version', '--format', 'json'), {
+    code: 'HASH_UNAVAILABLE', help: /Node\.js 22 or later with SHA-256 enabled/, format: 'json', events: [],
+  });
+
   mkdirSync(join(f.entry('cache-read'), 'sha256'), { recursive: true });
   writeFileSync(f.binary('cache-read'), readFileSync(f.assetFile));
   failure(t, f.run('cache-read', 'offline', '--version'), {
-    code: 'CACHE_IO_FAILED', help: /write permissions and free space/, events: [],
+    code: 'CACHE_IO_FAILED', help: /Restore read access to the binary and checksum or remove the affected version/, events: [],
   });
 
   const entry = f.entry('cache-write');
@@ -139,12 +169,11 @@ test('launcher failures report one structured error and never start an unverifie
   mkdirSync(entry, { recursive: true });
   writeFileSync(join(entry, 'sha256'), wrongChecksum);
   failure(t, f.run('cache-write', 'good', '--version'), {
-    code: 'CACHE_IO_FAILED', help: /file blocking its directory/, events: ['fetch', 'fetch'], downloads: true,
+    code: 'CACHE_IO_FAILED', help: /cache write access and free space/, events: ['fetch', 'fetch'], downloads: true,
   });
   assert.equal(existsSync(f.binary('cache-write')), false);
   assert.deepEqual(readdirSync(join(f.cache('cache-write'), 'v1.0.0')), [`${process.platform}-${process.arch}`]);
 
-  const bytes = readFileSync(f.assetFile);
   const unlaunchable = process.platform === 'win32' ? bytes.subarray(0, 64) : bytes;
   mkdirSync(f.entry('spawn'), { recursive: true });
   writeFileSync(f.binary('spawn'), unlaunchable);
@@ -201,4 +230,54 @@ test('the Skill installs once and preserves the CLI contract on verified offline
   assert.equal(local.status, 0, local.stderr);
   assert.equal(JSON.parse(local.stdout).segments[0].text, text);
   assert.deepEqual(readFileSync(f.launcher), readFileSync('skills/xiaoyuzhou/scripts/run.mjs'));
+
+  if (process.platform !== 'win32') {
+    const pipe = join(f.root, 'closed stdout');
+    const fifo = spawnSync('mkfifo', [pipe], { encoding: 'utf8' });
+    assert.ifError(fifo.error);
+    assert.equal(fifo.status, 0, fifo.stderr);
+    // The anchor opens both ends without blocking. Closing it leaves the inherited writer with no reader.
+    const anchor = openSync(pipe, constants.O_RDWR);
+    let writer;
+    try {
+      writer = openSync(pipe, constants.O_WRONLY);
+    } finally {
+      closeSync(anchor);
+    }
+    try {
+      const formatArgs = ['--format', 'invalid'];
+      const rust = spawnSync(f.binary('good'), formatArgs, { encoding: 'utf8', stdio: ['ignore', writer, 'pipe'] });
+      assert.ifError(rust.error);
+      assert.equal(rust.status, 0, rust.stderr);
+      const usage = f.invoke('pipe', 'offline', formatArgs, writer);
+      assert.equal(usage.status, rust.status, usage.stderr);
+      assert.equal(usage.stderr, '');
+      assert.deepEqual(usage.events, []);
+      const unavailable = f.invoke('pipe', 'unsupported', ['--version'], writer);
+      assert.equal(unavailable.status, 0, unavailable.stderr);
+      assert.equal(unavailable.stderr, '');
+      assert.deepEqual(unavailable.events, []);
+      t.diagnostic(JSON.stringify({ case: 'closed-stdout', rustStatus: rust.status, launcherStatus: usage.status,
+        startupFailureStatus: unavailable.status, stderr: unavailable.stderr, events: unavailable.events }));
+    } finally {
+      closeSync(writer);
+    }
+  }
+});
+
+// Approved signal passthrough: a verified child can terminate itself without a race with the test runner.
+test('the launcher propagates the actual POSIX signal from a verified child', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t);
+  mkdirSync(f.entry('signal'), { recursive: true });
+  const node = readFileSync(process.execPath);
+  writeFileSync(f.binary('signal'), node, { mode: 0o700 });
+  writeFileSync(join(f.entry('signal'), 'sha256'), `${digest(node)}\n`);
+  const result = f.run('signal', 'offline', '--eval', 'process.kill(process.pid, "SIGTERM")');
+  assert.equal(result.status, null, result.stderr);
+  assert.equal(result.signal, 'SIGTERM');
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
+  assert.deepEqual(result.events, ['spawn']);
+  t.diagnostic(JSON.stringify({ signal: result.signal, status: result.status, stdout: result.stdout,
+    stderr: result.stderr, events: result.events }));
 });
