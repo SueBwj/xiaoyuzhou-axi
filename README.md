@@ -11,13 +11,13 @@ cargo test --workspace --locked
 
 Offline tests use synthetic sessions.
 
-After a release build, run `node scripts/package_skill.mjs` to stage the native asset, its SHA-256 file and a matching Skill under `dist/`. Run `node --test scripts/test_skill_launcher.mjs` to exercise the staged launcher against the local assets. The download transport is simulated. For publication, upload the native assets and checksums for all three platforms first. Verify the release downloads before promoting `dist/skills/xiaoyuzhou/scripts/run.mjs` to `skills/xiaoyuzhou/scripts/run.mjs` and updating the release links below.
+After a release build, run `node scripts/package_skill.mjs` to stage the native asset, its SHA-256 file and a matching Skill under `dist/`. Run `node --test scripts/test_skill_launcher.mjs` to exercise the staged launcher against the local assets. The download transport is simulated. For publication, update the native version, launcher pin and release links together on a release branch. Packaging checks that the committed launcher matches the binary. Publish the three platform binaries and checksums from that commit, verify the tagged Skill against the public downloads, then fast-forward the default branch.
 
 ## AXI interface
 
 Choose one integration. The native CLI can supply a short session introduction. The on-demand Skill loads only for relevant tasks and requires no global installation.
 
-### Session hooks (native CLI 1.0.1)
+### Session hooks (native CLI 1.0.1+)
 
 Build from this checkout and place the executable in a stable directory on your PATH. The following example uses macOS or Linux.
 
@@ -51,7 +51,7 @@ Summary mode gives the agent login status, queue count and total listening secon
 
 Setup saves consent separately under `~/.xyz-axi-hooks`, bound to the binary and configuration paths. Copying project settings alone does not enable live reads. The project hook checks the current directory. Claude Code and Codex need a startup event with a session ID. OpenCode supplies its session ID on first context use. An empty marker named with a hash of the session ID prevents duplicate reads. No summary is cached on disk. Use `--mode offline` or uninstall **in the same scope** to revoke consent. Installing without a mode selects offline guidance. After upgrading the executable, explicitly reinstall with `--mode summary` to keep live reads enabled.
 
-Setup installs or repairs Claude Code and Codex SessionStart hooks and an OpenCode plugin. Run it again after moving the binary. An unchanged installation reports `changed: false`. Status reports configuration on disk. It cannot confirm whether a client has loaded or approved it. Remove managed entries with `xyz-axi setup hooks uninstall`.
+Setup installs or repairs Claude Code and Codex SessionStart hooks and an OpenCode plugin. Run it again after moving the binary. An unchanged installation reports `changed: false`. Status reports configuration on disk. It cannot confirm whether a client has loaded or approved it. Remove managed entries with `xyz-axi setup hooks uninstall`. This removes the Codex `hooks.json` file only if removing the managed hook leaves just its empty SessionStart list.
 
 The default scope is `user`. Add `--scope project` to install, inspect or remove entries under the current directory. Review project changes before sharing them because hooks may contain absolute executable paths. **Both scopes enable the shared Codex user setting `[features].hooks = true`.** Uninstall leaves this switch enabled for other integrations. User configuration honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and `OPENCODE_CONFIG_DIR` (otherwise `XDG_CONFIG_HOME/opencode` or `~/.config/opencode`).
 
@@ -63,11 +63,11 @@ With Node.js 22 or later, run:
 npx skills add SueBwj/xiaoyuzhou-axi --skill xiaoyuzhou
 ```
 
-Installation copies the Skill and launcher without running them. The launcher downloads the [pinned release](https://github.com/SueBwj/xiaoyuzhou-axi/releases/tag/v1.0.1) on first use, verifies its SHA-256 checksum and caches it for offline reuse. It supports Apple Silicon macOS, x64 Linux and x64 Windows. The Skill runs on demand. Installing it does not register session hooks.
+Installation copies the Skill and launcher without running them. The launcher downloads the [pinned release](https://github.com/SueBwj/xiaoyuzhou-axi/releases/tag/v1.0.2) on first use, verifies its SHA-256 checksum and caches it for offline reuse. It supports Apple Silicon macOS, x64 Linux and x64 Windows. The Skill runs on demand. Installing it does not register session hooks.
 
 If the Skill cannot start the binary, the launcher writes one `code`, `error`, and `help` record to stdout in TOON (or JSON with `--format json`) and exits 1, even if the stdout pipe has no reader. A missing value, invalid value, or repeat of `--format` uses TOON and exits 2, or exits 0 if the stdout pipe has no reader, matching the binary. Download notices are on stderr. After the binary starts, its output and exit status pass through unchanged.
 
-If the launcher reports `CACHE_INTEGRITY_FAILED`, remove only `xiaoyuzhou-axi/v1.0.1` under the launcher cache and rerun with a network connection. The cache base is `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, and `%LOCALAPPDATA%` or `~/AppData/Local` on Windows. Overrides must be absolute paths.
+If the launcher reports `CACHE_INTEGRITY_FAILED`, remove only `xiaoyuzhou-axi/v1.0.2` under the launcher cache and rerun with a network connection. The cache base is `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, and `%LOCALAPPDATA%` or `~/AppData/Local` on Windows. Overrides must be absolute paths.
 
 For account features, run `node "<skill-dir>/scripts/run.mjs" auth login` with the installed Skill directory in your interactive terminal and complete the QR scan.
 
@@ -80,6 +80,8 @@ The default structured output is TOON 4.4.0; `--format json` selects equivalent 
 ### Authentication
 
 `xyz-axi auth login` signs in via the Xiaoyuzhou official app QR flow (`web-api.xiaoyuzhoufm.com` + `api.xiaoyuzhoufm.com/v1/profile/get` identity cross-check) in a local interactive terminal (`TTY_REQUIRED` and exit 1 otherwise). On macOS, credentials are saved in a dedicated non-synchronizable Keychain item (`kSecAttrSynchronizable = false`, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) paired with cross-process session and refresh coordination. Linux uses Secret Service and Windows uses the native credential store. Credentials, phone numbers, codes, and tokens are never accepted via CLI arguments or echoed in output.
+
+On Linux, account commands require a reachable Secret Service on the session D-Bus. If the store is unavailable, a command can report `CREDENTIAL_UNREADABLE` (exit 1) even before your first login. Run it in a session with an accessible keyring. The CLI can only confirm that no credentials exist after checking the store.
 
 `xyz-axi auth status` checks the local credential store and, when credentials exist, performs a sanitized minimal read-only probe (`GET /v1/profile/get`) with single-refresh recovery on 401 and immediate circuit-breaking on terminal auth errors (`403`, challenge/slider, or expired refresh).
 

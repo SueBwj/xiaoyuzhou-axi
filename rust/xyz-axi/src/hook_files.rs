@@ -153,14 +153,23 @@ pub fn execute_mode(
         if !matches!(action, Action::Status) {
             let (updated, changed) = hooks::edit_json(&value, action, &command)?;
             if changed {
-                let content = format!(
-                    "{}\n",
-                    serde_json::to_string_pretty(&updated).map_err(|_| "INVALID_CONFIG")?
-                );
+                // Remove the Codex file only when we just removed a managed
+                // command and the entire remainder is our empty container.
+                let after = if index == 1
+                    && matches!(action, Action::Uninstall)
+                    && updated == json!({"hooks":{"SessionStart":[]}})
+                {
+                    None
+                } else {
+                    Some(format!(
+                        "{}\n",
+                        serde_json::to_string_pretty(&updated).map_err(|_| "INVALID_CONFIG")?
+                    ))
+                };
                 edits.push(Edit {
                     path: path.clone(),
                     before: original,
-                    after: Some(content),
+                    after,
                     host: if index == 0 {
                         "Claude Code"
                     } else {

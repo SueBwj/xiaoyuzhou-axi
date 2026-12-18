@@ -129,3 +129,25 @@ fn oversized_hook_update_leaves_all_hosts_unchanged() {
     assert!(!paths[2].exists());
     assert!(!paths[3].exists());
 }
+
+#[test]
+fn uninstall_preserves_unmanaged_codex_files_and_extra_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = hooks::config_paths(home.path(), home.path(), false, None, None, None, None);
+    fs::create_dir_all(paths[1].parent().unwrap()).unwrap();
+    let empty = r#"{"hooks":{"SessionStart":[]}}"#;
+    fs::write(&paths[1], empty).unwrap();
+    hook_files::execute(Action::Uninstall, &paths, "").unwrap();
+    assert_eq!(fs::read_to_string(&paths[1]).unwrap(), empty);
+
+    for content in [
+        r#"{"hooks":{"SessionStart":[], "Stop":[]}}"#,
+        r#"{"hooks":{"SessionStart":[]},"other":true}"#,
+    ] {
+        fs::write(&paths[1], content).unwrap();
+        hook_files::execute(Action::Install, &paths, "/example/xyz-axi").unwrap();
+        hook_files::execute(Action::Uninstall, &paths, "").unwrap();
+        let actual: Value = serde_json::from_slice(&fs::read(&paths[1]).unwrap()).unwrap();
+        assert_eq!(actual, serde_json::from_str::<Value>(content).unwrap());
+    }
+}

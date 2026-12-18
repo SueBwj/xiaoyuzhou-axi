@@ -7,6 +7,9 @@ const asset = assetFor(process.platform, process.arch);
 const exe = resolve('target', 'release', process.platform === 'win32' ? 'xyz-axi.exe' : 'xyz-axi');
 const version = execFileSync(exe, ['--version'], { encoding: 'utf8' }).trim();
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid CLI release version');
+if (tag !== `v${version}`) {
+  throw new Error(`Skill pins ${tag} but the native CLI is v${version}. Update the launcher before tagging.`);
+}
 const bytes = await readFile(exe);
 const binary = join('dist', asset);
 await mkdir('dist', { recursive: true });
@@ -14,14 +17,10 @@ await writeFile(binary, bytes);
 if (process.platform !== 'win32') await chmod(binary, 0o755);
 await writeFile(`${binary}.sha256`, `${digest(bytes)}\n`);
 
-// Stage the next pin separately. The installable Skill stays on the published
-// tag until all three binaries and their checksums are available on GitHub.
+// Ship exactly the launcher that users get when installing from the tag.
 const source = join('skills', 'xiaoyuzhou');
 const staged = join('dist', source);
 const script = join('scripts', 'run.mjs');
-const launcher = await readFile(join(source, script), 'utf8');
-const pin = `export const tag = '${tag}';`;
-if (!launcher.includes(pin)) throw new Error('Missing Skill release pin');
 await mkdir(join(staged, 'scripts'), { recursive: true });
 await copyFile(join(source, 'SKILL.md'), join(staged, 'SKILL.md'));
-await writeFile(join(staged, script), launcher.replace(pin, `export const tag = 'v${version}';`));
+await copyFile(join(source, script), join(staged, script));

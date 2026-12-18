@@ -75,6 +75,7 @@ fn explicit_hooks_commands_only_change_scratch_configuration() {
         assert_eq!(inspect("install")["changed"], true);
         assert_eq!(inspect("status")["session_context_available"], true);
         assert_eq!(inspect("uninstall")["changed"], true);
+        assert!(!root.join(".codex/hooks.json").exists());
         assert_eq!(inspect("uninstall")["changed"], false);
         assert_eq!(inspect("status")["session_context_available"], false);
         assert!(!root.join(plugin).join("plugins/axi-xyz-axi.js").exists());
